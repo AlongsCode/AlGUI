@@ -625,10 +625,21 @@ int32_t ALG_CALL toolbar_proc(alg_widget self, int32_t event,
             }
             if (hot != s->hot || ov != s->overflow_hot || hot_dd != s->hot_dropdown) {
                 if (style_num(self, ALGUI_STYLE_TOOLBAR_ICON_ONLY, 0) != 0) {
-                    algui_tooltip_detach(self);
-                    if (ov) algui_tooltip_attach(self, "更多命令");
-                    else if (hot >= 0 && !s->items[hot].text.empty())
-                        algui_tooltip_attach(self, s->items[hot].text.c_str());
+                    const char* tip = nullptr;
+                    alg_rect anchor{};
+                    if (ov) {
+                        tip = "更多命令";
+                        anchor = s->overflow_rect;
+                    } else if (hot >= 0 && !s->items[static_cast<size_t>(hot)].text.empty()) {
+                        tip = s->items[static_cast<size_t>(hot)].text.c_str();
+                        anchor = s->items[static_cast<size_t>(hot)].rect;
+                    }
+                    if (tip == nullptr) {
+                        algui_tooltip_detach(self);
+                    } else {
+                        // 提示锚定到当前悬停的按钮（而不是整条工具条），弹出位置才贴着鼠标指向的图标。
+                        algui_tooltip_update_part(self, tip, &anchor);
+                    }
                 }
                 s->hot = hot;
                 s->hot_dropdown = hot_dd;
