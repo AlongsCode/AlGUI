@@ -9,6 +9,7 @@
 #include "shared/utf8.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -39,7 +40,11 @@ bool menu_starts_with(const std::string& text, const std::string& prefix) {
 constexpr int32_t  kMenuRoleDef = 0;           // 条目容器（用户建的那个）
 constexpr int32_t  kMenuRoleView = 1;          // 弹层里的视图
 constexpr int32_t  kNoHoverAction = -2;
-constexpr float    kSubmenuDelayMs = 400.0f;
+using HoverClock = std::chrono::steady_clock;
+// 展开要快；移向子菜单时保留原有的关闭宽限，避免斜向移动误关。
+constexpr bool menu_hover_due(HoverClock::time_point start, int32_t target, HoverClock::time_point now) {
+    return now - start >= std::chrono::milliseconds(target >= 0 ? 150 : 400);
+}
 
 constexpr uint32_t kMenuBarMagic_ref = 0x4D424152u;   // 'MBAR'
 
@@ -65,7 +70,7 @@ struct MenuState {
     alg_widget parent_view =  0;
     int32_t  sub_index = -1;
     int32_t  hover_target = kNoHoverAction;   ///< -1 关闭子层；非负值为待展开条目
-    float    hover_ms = 0.0f;
+    HoverClock::time_point hover_start{};
     /// 视图：是谁弹的（菜单条上的按钮弹出来时记着条与按钮下标，-1 = 不是顶栏弹的）。
     /// 最外层的左右键用于切换顶栏按钮。
     /// 视图销毁时清空关联。
@@ -243,8 +248,10 @@ void menu_schedule_hover(alg_widget self, MenuState& s, int32_t target) {
     if (target == open) target = kNoHoverAction;
     if (target == s.hover_target) return;
     s.hover_target = target;
-    s.hover_ms = 0.0f;
-    if (target != kNoHoverAction) alg_widget_request_frame(self, 16.0f);
+    if (target != kNoHoverAction) {
+        s.hover_start = HoverClock::now();
+        alg_widget_request_frame(self, 16.0f);
+    }
 }
 
 void menu_keep_ancestors(MenuState& child) {
@@ -586,8 +593,7 @@ int32_t ALG_CALL menu_view_proc(alg_widget self, int32_t event,
                 busy = true;
             }
             if (s->hover_target != kNoHoverAction) {
-                s->hover_ms += info->delta;
-                if (s->hover_ms < kSubmenuDelayMs) {
+                if (!menu_hover_due(s->hover_start, s->hover_target, HoverClock::now())) {
                     busy = true;
                 } else {
                     const int32_t target = s->hover_target;
