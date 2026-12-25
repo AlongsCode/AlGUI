@@ -21,7 +21,7 @@ namespace {
 namespace {
 
 constexpr uint32_t kTooltipMagic = 0x54544950u;   // 'TTIP'
-constexpr int32_t  kTooltipHostCap = 32;
+constexpr int32_t  kTooltipHostCap = 128;
 constexpr int32_t  kTooltipTextCap = 256;
 constexpr int32_t  kTooltipLineCap = 16;          // 折行后的行数上限（超出截断，POD 定长）
 constexpr int32_t  kTooltipWinCap = 8;
@@ -45,6 +45,27 @@ bool tooltip_target_visible(alg_widget target) {
         if (alg_widget_is_visible(w) == 0) return false;
     }
     return true;
+}
+
+bool tooltip_in_subtree(alg_widget w, alg_widget ancestor) {
+    if (w == 0 || ancestor == 0) return false;
+    for (alg_widget cur = w; cur != 0; cur = alg_widget_parent(cur)) {
+        if (cur == ancestor) return true;
+    }
+    return false;
+}
+
+/// 控件处于按下态、自身弹层已展开，或同窗有弹层覆盖其上时，抑制气泡提示以免遮挡下拉/菜单。
+bool tooltip_target_suppressed(alg_window win, alg_widget target) {
+    if (target == 0) return true;
+    if (alg_widget_get_state(target) == ALG_STATE_PRESSED) return true;
+    if (algui_popup_is_open(target) != 0) return true;
+    if (alg_widget top_popup = algui_popup_top()) {
+        if (alg_widget_window(top_popup) == win && !tooltip_in_subtree(target, top_popup)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 struct TooltipService {
@@ -343,10 +364,14 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
                 const bool inside = has_ptr && px >= host.x && px <= host.x + host.w &&
                                     py >= host.y && py <= host.y + host.h;
                 const bool visible = tooltip_target_visible(s->shown_target);
+                const bool suppressed = tooltip_target_suppressed(s->win, s->shown_target);
                 const float autopop = alg_widget_style_number(self, ALGUI_STYLE_TOOLTIP_AUTOPOP_MS,
                                                               5000.0f, ALG_STYLE_ANY_STATE);
-                if (!inside || !visible || s->shown_ms >= autopop) {
-                    if (!inside || !visible) {
+                if (!inside || !visible || suppressed || s->shown_ms >= autopop) {
+                    if (suppressed) {
+                        s->popped_target = s->shown_target;
+                        s->hover_ms = 0.0f;
+                    } else if (!inside || !visible) {
                         s->left_ms = 0.0f;                        // 交给 reshow 计时
                     } else {
                         s->popped_target = s->shown_target;       // 自动收：指针不离开就别再弹
@@ -368,6 +393,7 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
                 TooltipHost& h = s->hosts[i];
                 if (h.target == 0 || h.text[0] == '\0') continue;
                 if (!tooltip_target_visible(h.target)) continue;
+                if (tooltip_target_suppressed(s->win, h.target)) continue;
                 const alg_rect b = tooltip_host_rect(h);
                 if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
                     hit = &h;

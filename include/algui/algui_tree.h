@@ -35,6 +35,9 @@ ALG_API void    ALG_CALL algui_tree_clear(alg_widget widget);
 ALG_API void    ALG_CALL algui_tree_set_model(alg_widget widget, const alg_item_model* model);
 /* 数据改完后通知（刷新可见表 + 重绘） */
 ALG_API void    ALG_CALL algui_tree_notify(alg_widget widget);
+/* 批量修改开始/结束（支持嵌套）：延迟重建可见表与重绘，结束最外层时统一刷新一次。 */
+ALG_API void    ALG_CALL algui_tree_begin_update(alg_widget widget);
+ALG_API void    ALG_CALL algui_tree_end_update(alg_widget widget);
 
 /* expand 为非零值时展开，为 0 时收起。状态发生变化时返回 1。初次展开仅读取直接子节点。 */
 ALG_API int32_t ALG_CALL algui_tree_expand(alg_widget widget, int32_t id, int32_t expand);

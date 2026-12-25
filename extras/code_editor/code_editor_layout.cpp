@@ -764,7 +764,7 @@ void rebuild(alg_widget self, CodeEditor& editor) {
             editor.row_scopes.push_back(static_cast<int>(editor.local_names.size()) - 1);
         }
     }
-    editor.decl_scope_dirty = true;
+    editor.decl_scope_dirty = false;
     // O(N) 预计算每行是否位于未折叠子程序/流程块内，避免绘制折痕时每可见行 O(N) 回扫
     editor.row_in_foldable.assign(editor.rows.size(), 0u);
     if (editor.source_mode && !editor.declarations.empty()) {

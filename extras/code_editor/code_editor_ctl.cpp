@@ -1291,6 +1291,22 @@ int32_t input_drag(alg_widget input, int32_t phase, float x, float y, int32_t sh
     const alg_rect body = alg_widget_get_bounds(owner);
     const float local_x = (ib.x - body.x) + x;
     const float local_y = (ib.y - body.y) + y;
+    if (phase == 4) {
+        // 内联编辑框双击：先给宿主 cell_activate_cb(trigger=1) 接管机会，接管则关闭内联编辑并吞掉双击。
+        dismiss_hover(owner, *code);
+        code->pending_auto_paren_close = false;
+        const int edit_row = code->row;
+        const int edit_col = code->column;
+        if (code->cell_activate_cb && edit_row >= 0 && edit_col >= 0 &&
+            code->cell_activate_cb(owner, edit_row, edit_col, 1, code->cell_activate_user)) {
+            reset_drag_state(*code);
+            if (code->row >= 0) {
+                finish(owner, *code, false, true, false, true);
+            }
+            return 1;
+        }
+        return 0;
+    }
     if (phase == 3) {
         update_ctrl_link_hover(owner, *code, body, local_x, local_y, ctrl != 0 && !shift);
         arm_hover_at(owner, *code, body, local_x, local_y);
@@ -2947,7 +2963,9 @@ int32_t ALG_CALL algui_code_editor_can_exec_action(alg_widget widget, int32_t ac
     if (editor->readonly && !readonly_code_action(action)) return 0;
     const int cur = active_or_edit_row(*editor);
     if (cur < 0 || cur >= static_cast<int>(editor->declarations.size())) return 0;
-    const Declaration kind = editor->declarations[static_cast<size_t>(cur)].kind;
+    const DeclarationRow decl = editor->declarations[static_cast<size_t>(cur)];
+    const Declaration kind = decl.kind;
+    const Declaration eff_kind = decl_effective_kind(decl.kind, decl.host_kind);
     switch (action) {
         case ALGUI_CODE_ACT_INSERT_NEW_LINE:
             return (kind == Declaration::None || kind == Declaration::Local || kind == Declaration::Param ||
@@ -2964,15 +2982,15 @@ int32_t ALG_CALL algui_code_editor_can_exec_action(alg_widget widget, int32_t ac
                     kind == Declaration::Member || kind == Declaration::Constant ||
                     kind == Declaration::DllParam) ? 1 : 0;
         case ALGUI_CODE_ACT_INSERT_LOCAL_VAR:
-        case ALGUI_CODE_ACT_INSERT_PARAM:
             return find_enclosing_sub_row(*editor, cur) >= 0 ? 1 : 0;
+        case ALGUI_CODE_ACT_INSERT_PARAM:
+            return (find_enclosing_sub_row(*editor, cur) >= 0 || dll_row(eff_kind)) ? 1 : 0;
         case ALGUI_CODE_ACT_INSERT_DECL_AFTER:
             return (kind == Declaration::Assembly || kind == Declaration::Class ||
                     kind == Declaration::AssemblyVar || kind == Declaration::Global ||
                     kind == Declaration::DataType || kind == Declaration::Member ||
-                    kind == Declaration::Constant || kind == Declaration::DllCmd ||
-                    kind == Declaration::DllParam || kind == Declaration::Local ||
-                    kind == Declaration::Param) ? 1 : 0;
+                    kind == Declaration::Constant || dll_row(eff_kind) ||
+                    kind == Declaration::Local || kind == Declaration::Param) ? 1 : 0;
         case ALGUI_CODE_ACT_FORMAT_CURRENT_LINE:
             return kind == Declaration::None ? 1 : 0;
         case ALGUI_CODE_ACT_COMMENT_LINES:
@@ -3031,7 +3049,6 @@ int32_t ALG_CALL algui_code_editor_exec_action(alg_widget widget, int32_t action
     if (editor->readonly && !readonly_code_action(action)) return 0;
     const int cur = active_or_edit_row(*editor);
     if (cur < 0 || cur >= static_cast<int>(editor->declarations.size())) return 0;
-    const Declaration kind = editor->declarations[static_cast<size_t>(cur)].kind;
     switch (action) {
         case ALGUI_CODE_ACT_INSERT_NEW_LINE:
             return insert_before_current_row(widget, *editor) ? 1 : 0;
@@ -3047,24 +3064,39 @@ int32_t ALG_CALL algui_code_editor_exec_action(alg_widget widget, int32_t action
             return insert_param_in_current_sub(widget, *editor) ? 1 : 0;
         case ALGUI_CODE_ACT_INSERT_DECL_AFTER: {
             if (editor->row >= 0) finish(widget, *editor, true, false, false, false);
-            if (kind == Declaration::Assembly || kind == Declaration::Class) {
-                const int after = find_decl_cluster_end(*editor, cur, kind);
+            if (editor->declarations.empty()) return 0;
+            const int safe_cur = std::clamp(cur, 0, static_cast<int>(editor->declarations.size()) - 1);
+            const DeclarationRow cur_decl = editor->declarations[static_cast<size_t>(safe_cur)];
+            const Declaration cur_kind = cur_decl.kind;
+            if (cur_kind == Declaration::Assembly || cur_kind == Declaration::Class) {
+                const int after = find_decl_cluster_end(*editor, safe_cur, cur_kind);
                 return insert_declaration_after_row(widget, *editor, after, Declaration::AssemblyVar) ? 1 : 0;
             }
-            if (kind == Declaration::DataType) {
-                const int after = find_decl_cluster_end(*editor, cur, Declaration::DataType);
+            if (cur_kind == Declaration::DataType) {
+                const int after = find_decl_cluster_end(*editor, safe_cur, Declaration::DataType);
                 return insert_declaration_after_row(widget, *editor, after, Declaration::Member) ? 1 : 0;
             }
-            if (kind == Declaration::DllCmd) {
-                const int after = find_decl_cluster_end(*editor, cur, Declaration::DllCmd);
+            if (cur_kind == Declaration::DllCmd || cur_kind == Declaration::DllLib || cur_kind == Declaration::DllApi ||
+                (cur_kind == Declaration::Attribute && cur_decl.host_kind == Declaration::DllCmd)) {
+                const int after = find_decl_cluster_end(*editor, safe_cur, Declaration::DllCmd);
                 return insert_declaration_after_row(widget, *editor, after, Declaration::DllParam) ? 1 : 0;
             }
-            if (kind == Declaration::Local) return insert_local_variable_in_current_sub(widget, *editor) ? 1 : 0;
-            if (kind == Declaration::Param) return insert_param_in_current_sub(widget, *editor) ? 1 : 0;
-            if (kind == Declaration::AssemblyVar || kind == Declaration::Global ||
-                kind == Declaration::Member || kind == Declaration::Constant ||
-                kind == Declaration::DllParam) {
-                return insert_declaration_after_row(widget, *editor, cur, kind) ? 1 : 0;
+            if (cur_kind == Declaration::Attribute && cur_decl.host_kind == Declaration::DllParam) {
+                int after = safe_cur;
+                const int n = static_cast<int>(editor->declarations.size());
+                while (after + 1 < n &&
+                       editor->declarations[static_cast<size_t>(after + 1)].kind == Declaration::Attribute &&
+                       editor->declarations[static_cast<size_t>(after + 1)].host_kind == Declaration::DllParam) {
+                    ++after;
+                }
+                return insert_declaration_after_row(widget, *editor, after, Declaration::DllParam) ? 1 : 0;
+            }
+            if (cur_kind == Declaration::Local) return insert_local_variable_in_current_sub(widget, *editor) ? 1 : 0;
+            if (cur_kind == Declaration::Param) return insert_param_in_current_sub(widget, *editor) ? 1 : 0;
+            if (cur_kind == Declaration::AssemblyVar || cur_kind == Declaration::Global ||
+                cur_kind == Declaration::Member || cur_kind == Declaration::Constant ||
+                cur_kind == Declaration::DllParam) {
+                return insert_declaration_after_row(widget, *editor, safe_cur, cur_kind) ? 1 : 0;
             }
             return 0;
         }

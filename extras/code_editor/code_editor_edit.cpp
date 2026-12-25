@@ -120,6 +120,11 @@ alg_rect clip_input_rect_x(const CodeEditor& editor, const alg_rect& body, const
 }
 
 void sync_live_edit_layout(alg_widget self, CodeEditor& editor, bool keep_caret) {
+    if (!editor.editing_param && editor.source_mode && editor.row >= 0 &&
+        static_cast<size_t>(editor.row) < editor.declarations.size() &&
+        editor.declarations[static_cast<size_t>(editor.row)].kind != Declaration::None) {
+        editor.decl_scope_dirty = true;
+    }
     editor.layout_dirty = true;
     const alg_rect body = alg_widget_get_bounds(self);
     sync_view(self, editor, body);
@@ -347,8 +352,16 @@ void finish(alg_widget self, CodeEditor& editor, bool commit, bool focus,
         cell->spans.clear();
         cell->width_gen = 0;
         invalidate_source_cache(editor);
-        if (editor.source_mode) editor.layout_dirty = true;
+        if (editor.source_mode) {
+            if (decl_kind != Declaration::None || is_directive_row) {
+                editor.decl_scope_dirty = true;
+            }
+            editor.layout_dirty = true;
+        }
         if (editor.change) editor.change(self, row, col, text.c_str(), editor.change_user);
+    } else if (editor.source_mode && decl_kind != Declaration::None && (!commit || error != 0)) {
+        editor.decl_scope_dirty = true;
+        editor.layout_dirty = true;
     }
     if (inserted) edit_inserted_row(self, editor, row + 1);
     alg_widget_invalidate(self);
@@ -1320,6 +1333,22 @@ int decl_block_end_row(const CodeEditor& editor, int row) {
     return end;
 }
 
+int find_dll_header_end(const CodeEditor& editor, int row) {
+    if (row < 0 || static_cast<size_t>(row) >= editor.declarations.size()) return row;
+    int end = row;
+    const int n = static_cast<int>(editor.declarations.size());
+    for (int r = row + 1; r < n; ++r) {
+        const auto& d = editor.declarations[static_cast<size_t>(r)];
+        if (d.kind == Declaration::DllLib || d.kind == Declaration::DllApi ||
+            (d.kind == Declaration::Attribute && d.host_kind == Declaration::DllCmd)) {
+            end = r;
+        } else {
+            break;
+        }
+    }
+    return end;
+}
+
 bool insert_declaration_after_row(alg_widget self, CodeEditor& editor, int after_row, Declaration kind,
                                   int target_col) {
     const int anchor_row = (kind == Declaration::Attribute) ? after_row : decl_block_end_row(editor, after_row);
@@ -1398,6 +1427,10 @@ bool insert_after_declaration_row_on_enter(alg_widget self, CodeEditor& editor, 
     if (kind == Declaration::DataType) {
         return insert_declaration_after_row(self, editor, row, Declaration::Member);
     }
+    if (kind == Declaration::DllCmd || kind == Declaration::DllLib || kind == Declaration::DllApi) {
+        const int header_end = find_dll_header_end(editor, row);
+        return insert_declaration_after_row(self, editor, header_end, Declaration::DllParam);
+    }
     if (kind == Declaration::Local || kind == Declaration::Param ||
         kind == Declaration::AssemblyVar || kind == Declaration::Global ||
         kind == Declaration::Member || kind == Declaration::Constant ||
@@ -1416,9 +1449,26 @@ bool enter_source_declaration(alg_widget self, CodeEditor& editor) {
     const char* raw = alg_widget_get_text(editor.input.widget);
     const std::string draft = raw ? raw : "";
     if (invalid_source_cell(editor, editor.source_blocks, row, col, draft)) return false;
+    const size_t rows_before = editor.rows.size();
     finish(self, editor, true, false, false, false);
 
-    return insert_after_declaration_row_on_enter(self, editor, row, col);
+    // 清空属性名触发 finish() 删除续行时，原行号已指向下一行，直接结束编辑而非误插声明。
+    if (editor.rows.size() < rows_before) {
+        alg_widget_set_focus(self);
+        editor.self_focused = true;
+        if (editor.edit_end) editor.edit_end(self, editor.edit_end_user);
+        return true;
+    }
+
+    if (insert_after_declaration_row_on_enter(self, editor, row, col)) {
+        return true;
+    }
+    // finish(..., focus=false, notify=false) 已退出内联编辑态，此处补回焦点与预览/结束通知。
+    alg_widget_set_focus(self);
+    editor.self_focused = true;
+    notify_source_preview(self, editor, 0);
+    if (editor.edit_end) editor.edit_end(self, editor.edit_end_user);
+    return true;
 }
 
 bool insert_local_variable_in_current_sub(alg_widget self, CodeEditor& editor) {
@@ -1592,6 +1642,10 @@ bool insert_blank_row_below(alg_widget self, CodeEditor& editor) {
     }
     if (kind == Declaration::DataType) {
         return insert_declaration_after_row(self, editor, cur_row, Declaration::Member);
+    }
+    if (kind == Declaration::DllCmd || kind == Declaration::DllLib || kind == Declaration::DllApi) {
+        const int header_end = find_dll_header_end(editor, cur_row);
+        return insert_declaration_after_row(self, editor, header_end, Declaration::DllParam);
     }
     return false;
 }

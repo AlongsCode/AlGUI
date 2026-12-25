@@ -71,12 +71,20 @@ struct TreeState {
     // 滚动（与列表/滚动区共用一份 Viewport）
     algui::extras::Viewport vp;
     float content_w = 0.0f;   ///< 可见行的总宽（缩进 + 槽位 + 文本）—— 横向滚动要用
-    // 单帧内复用模型文本，供测宽和绘制使用。
-    std::vector<std::string> row_text;   ///< 按显示位索引（不是 id）
+    // 单帧内复用当前视口切片的模型文本（按 display - row_text_first 索引），供测宽和绘制使用。
+    std::vector<std::string> row_text;
     std::vector<float>       row_text_w;
     int32_t                  row_text_first = 0;
     int32_t                  row_text_last = 0;
     bool                     row_text_dirty = true;
+    bool                     content_w_dirty = true;
+    float                    vp_last_body_w = -1.0f;
+    float                    vp_last_body_h = -1.0f;
+    float                    vp_last_y = -1.0f;
+    float                    vp_last_row_h = -1.0f;
+    int32_t                  update_depth = 0;
+    bool                     pending_flatten = false;
+    bool                     pending_invalidate = false;
     int32_t picks = 0;               ///< 激活次数
     algui_tree_select_fn   on_select = nullptr;   void* select_user = nullptr;
     algui_tree_activate_fn on_activate = nullptr; void* activate_user = nullptr;
@@ -102,11 +110,17 @@ void tree_clear(TreeState& s) {
     s.lead = -1;
     s.hover = -1;
     s.vp.y = 0.0f;
+    s.content_w = 0.0f;
     s.row_text.clear();
     s.row_text_w.clear();
     s.row_text_first = 0;
     s.row_text_last = 0;
     s.row_text_dirty = true;
+    s.content_w_dirty = true;
+    s.vp_last_body_w = -1.0f;
+    s.vp_last_body_h = -1.0f;
+    s.vp_last_y = -1.0f;
+    s.vp_last_row_h = -1.0f;
 }
 
 /// 库内这张按 id 索引的表能不能安全地写下标 id
@@ -119,20 +133,41 @@ void tree_set_slot(std::vector<uint8_t>& table, TreeState& s, int32_t id, uint8_
     if (tree_slot_ok(s, id)) table[static_cast<size_t>(id)] = v;
 }
 
-/// 遇到更大的节点编号时扩容。
+/// 遇到更大的节点编号时按几何倍数预留并扩容，避免逐节点递增写入退化为 O(N^2)。
 void tree_reserve(TreeState& s, int32_t id) {
     if (id < 0 || id >= kTreeMaxNodes) return;
     const size_t need = static_cast<size_t>(id) + 1;
     if (s.expanded.size() < need) {
+        if (s.expanded.capacity() < need) {
+            const size_t cap = std::min<size_t>(
+                static_cast<size_t>(kTreeMaxNodes),
+                std::max<size_t>(need, std::max<size_t>(64u, s.expanded.capacity() * 2u)));
+            s.expanded.reserve(cap);
+            s.checked.reserve(cap);
+            s.pos.reserve(cap);
+            s.flags.reserve(cap);
+            s.data.reserve(cap);
+            s.icons.reserve(cap);
+            s.text.reserve(cap);
+            s.has_child.reserve(cap);
+        }
         s.expanded.resize(need, 0);
         s.checked.resize(need, 0);
-        s.pos.assign(need, -1);
+        s.pos.resize(need, -1);
         s.flags.resize(need, 0);
         s.data.resize(need, nullptr);
         s.icons.resize(need);
         s.text.resize(need);
         s.has_child.resize(need, 0);
     }
+}
+
+void tree_invalidate(alg_widget self, TreeState& s) {
+    if (s.update_depth > 0) {
+        s.pending_invalidate = true;
+        return;
+    }
+    alg_widget_invalidate(self);
 }
 
 int32_t tree_children(alg_widget /*self*/, TreeState& s, int32_t id) {
@@ -186,10 +221,7 @@ void tree_visit(alg_widget self, TreeState& s, int32_t parent, int32_t depth,
 /// 仅在结构或展开状态改变时重建可见节点表。
 void tree_flatten(alg_widget self, TreeState& s) {
     s.visible.clear();
-    if (s.pos.size() < static_cast<size_t>(tree_count(self, s))) {
-        s.pos.assign(static_cast<size_t>(tree_count(self, s)) + 1, -1);
-    }
-    for (size_t i = 0; i < s.pos.size(); ++i) s.pos[i] = -1;
+    std::fill(s.pos.begin(), s.pos.end(), -1);
     tree_visit(self, s, -1, 0, s.visible);
     for (int32_t d = 0; d < static_cast<int32_t>(s.visible.size()); ++d) {
         const int32_t id = s.visible[static_cast<size_t>(d)].id;
@@ -199,6 +231,17 @@ void tree_flatten(alg_widget self, TreeState& s) {
     s.row_text_first = 0;
     s.row_text_last = 0;
     s.row_text_dirty = true;      // 可见集变了 → 每帧文本缓存要重取
+    s.content_w_dirty = true;
+}
+
+void tree_schedule_flatten(alg_widget self, TreeState& s) {
+    if (s.update_depth > 0) {
+        s.pending_flatten = true;
+        s.pending_invalidate = true;
+        return;
+    }
+    tree_flatten(self, s);
+    alg_widget_invalidate(self);
 }
 
 int32_t tree_display_of(TreeState& s, int32_t id) {
@@ -317,28 +360,44 @@ float tree_row_top(alg_widget self, int32_t display) {
 }
 
 /// 视口同步（绘制 / 命中 / 滚轮 / 光标 / 箭头重复都走这一处，免得五份各写一遍漂掉）
-void tree_sync_vp(alg_widget self, TreeState& s, const alg_rect& body) {
+void tree_sync_vp(alg_widget self, TreeState& s, const alg_rect& body, bool fast_hit = false) {
+    if (fast_hit && !s.row_text_dirty && !s.content_w_dirty &&
+        body.w == s.vp_last_body_w && body.h == s.vp_last_body_h &&
+        s.vp.y == s.vp_last_y && s.vp_last_row_h > 0.0f) {
+        return;
+    }
     vp_style(self, s.vp);
+    const float row_h = tree_row_h(self);
+    if (row_h != s.vp_last_row_h || body.w != s.vp_last_body_w || body.h != s.vp_last_body_h) {
+        s.content_w_dirty = true;
+    }
+    const float content_h = static_cast<float>(s.visible.size()) * row_h;
     s.vp.set_view(body.w, body.h);
-    s.vp.set_content(s.content_w > body.w ? s.content_w : body.w, tree_content_h(self, s));
+    s.vp.set_content(s.content_w > body.w ? s.content_w : body.w, content_h);
     s.vp.clamp();
     // 检查当前视口切片是否已被行文本缓存覆盖（滚动/ensure_visible/窗口缩放后自动补取当前视口内行）
-    const size_t n = s.visible.size();
-    const float row_h = tree_row_h(self);
-    int32_t want_first = 0, want_last = static_cast<int32_t>(n);
-    if (row_h > 0.0f && want_last > 0) {
-        want_first = static_cast<int32_t>(s.vp.y / row_h);
+    const int32_t n = static_cast<int32_t>(s.visible.size());
+    int32_t want_first = 0, want_last = n;
+    if (row_h > 0.0f && n > 0) {
+        want_first = static_cast<int32_t>(std::floor(s.vp.y / row_h));
         if (want_first < 0) want_first = 0;
         want_last = want_first + static_cast<int32_t>(body.h / row_h) + 2;
-        if (want_last > static_cast<int32_t>(n)) want_last = static_cast<int32_t>(n);
+        if (want_last > n) want_last = n;
     }
     const bool slice_miss = (want_first < want_last) &&
                             (want_first < s.row_text_first || want_last > s.row_text_last);
     // 有水平滚动条时，仅根据可见行的最右边界计算内容宽度。
-    if (s.row_text_dirty || s.row_text.size() != n || slice_miss) tree_rebuild_row_text(self, s);
-    s.content_w = tree_measure_content_w(self, s);
-    s.vp.set_content(s.content_w > body.w ? s.content_w : body.w, tree_content_h(self, s));
+    if (s.row_text_dirty || slice_miss) tree_rebuild_row_text(self, s);
+    if (s.content_w_dirty) {
+        s.content_w = tree_measure_content_w(self, s);
+        s.content_w_dirty = false;
+    }
+    s.vp.set_content(s.content_w > body.w ? s.content_w : body.w, content_h);
     s.vp.clamp();
+    s.vp_last_body_w = body.w;
+    s.vp_last_body_h = body.h;
+    s.vp_last_y = s.vp.y;
+    s.vp_last_row_h = row_h;
 }
 
 // 行矩形使用窗口坐标，绘制和命中共用。
@@ -398,59 +457,57 @@ TreeSlots tree_slots(alg_widget self, TreeState& s, int32_t display) {
     return out;
 }
 
-/// 重建每帧文本缓存（按显示位）。每个可见行只取一次文本 ——
-/// 内容是"取文本 + 量宽"的产物，绘制与横滚共用它。
+/// 重建当前视口切片的文本缓存（仅分配可见窗口大小，避免滚动时 O(N) 清零/扩容）。
 void tree_rebuild_row_text(alg_widget self, TreeState& s) {
-    const size_t n = s.visible.size();
-    s.row_text.resize(n);
-    s.row_text_w.assign(n, 0.0f);
+    const int32_t n = static_cast<int32_t>(s.visible.size());
     alg_window win = alg_widget_window(self);
-    // 仅获取视口内的文本。
-    // 屏幕外的行既看不到、也不影响"可见内容宽度"，没必要为它们问模型。
     const alg_rect body = alg_widget_get_bounds(self);
     const float row_h = tree_row_h(self);
-    int32_t first = 0, last = static_cast<int32_t>(n);
-    if (row_h > 0.0f && last > 0) {
-        first = static_cast<int32_t>(s.vp.y / row_h);
+    int32_t first = 0, last = n;
+    if (row_h > 0.0f && n > 0) {
+        first = static_cast<int32_t>(std::floor(s.vp.y / row_h));
         if (first < 0) first = 0;
         last = first + static_cast<int32_t>(body.h / row_h) + 2;   // 上下各留一点余量
-        if (last > static_cast<int32_t>(n)) last = static_cast<int32_t>(n);
+        if (last > n) last = n;
     }
+    const size_t slice_n = (last > first) ? static_cast<size_t>(last - first) : 0u;
+    s.row_text.resize(slice_n);
+    s.row_text_w.assign(slice_n, 0.0f);
     for (int32_t d = first; d < last; ++d) {
-        s.row_text[static_cast<size_t>(d)] = tree_text_of(self, s, s.visible[static_cast<size_t>(d)].id);
-        if (win != 0 && !s.row_text[static_cast<size_t>(d)].empty()) {
-            s.row_text_w[static_cast<size_t>(d)] =
-                alg_window_measure_text(win, self, s.row_text[static_cast<size_t>(d)].c_str(), 0.0f).w;
+        const size_t idx = static_cast<size_t>(d - first);
+        s.row_text[idx] = tree_text_of(self, s, s.visible[static_cast<size_t>(d)].id);
+        if (win != 0 && !s.row_text[idx].empty()) {
+            s.row_text_w[idx] =
+                alg_window_measure_text(win, self, s.row_text[idx].c_str(), 0.0f).w;
         }
     }
     s.row_text_first = first;
     s.row_text_last = last;
     s.row_text_dirty = false;
+    s.content_w_dirty = true;
 }
 
-/// 绘制时从缓存的显示位置读取文本。
+/// 绘制时从当前视口切片缓存读取文本。
 const std::string& tree_row_text(TreeState& s, int32_t display) {
     static const std::string kEmpty;
-    if (display < 0 || display >= static_cast<int32_t>(s.row_text.size())) return kEmpty;
-    return s.row_text[static_cast<size_t>(display)];
+    if (display < s.row_text_first || display >= s.row_text_last) return kEmpty;
+    const size_t idx = static_cast<size_t>(display - s.row_text_first);
+    if (idx >= s.row_text.size()) return kEmpty;
+    return s.row_text[idx];
 }
 
-// 仅计算可见行宽度，避免遍历折叠的子树。
+// 仅计算可见视口切片行宽（内容坐标系，与水平滚动偏移无关），避免遍历折叠或屏外子树。
 float tree_measure_content_w(alg_widget self, TreeState& s) {
     float w = 0.0f;
     const alg_rect body = alg_widget_get_bounds(self);
-    const float row_h = tree_row_h(self);
-    int32_t first = 0, last = static_cast<int32_t>(s.visible.size());
-    if (row_h > 0.0f && last > 0) {                    // 仅处理视口内的行。
-        first = static_cast<int32_t>(s.vp.y / row_h);
-        if (first < 0) first = 0;
-        last = first + static_cast<int32_t>(body.h / row_h) + 2;
-        if (last > static_cast<int32_t>(s.visible.size())) last = static_cast<int32_t>(s.visible.size());
-    }
+    const int32_t vis_n = static_cast<int32_t>(s.visible.size());
+    const int32_t first = std::clamp(s.row_text_first, 0, vis_n);
+    const int32_t last = std::clamp(s.row_text_last, first, vis_n);
     for (int32_t d = first; d < last; ++d) {
-        const VisibleRow& e = s.visible[static_cast<size_t>(d)];
+        const size_t idx = static_cast<size_t>(d - s.row_text_first);
+        if (idx >= s.row_text_w.size()) break;
         const TreeSlots sl = tree_slots(self, s, d);
-        const float right = (sl.text.x - body.x) + s.row_text_w[static_cast<size_t>(d)] + 8.0f;
+        const float right = (sl.text.x - body.x + s.vp.x) + s.row_text_w[idx] + 8.0f;
         if (right > w) w = right;
     }
     return w;
@@ -520,9 +577,8 @@ int32_t tree_set_expanded(alg_widget self, TreeState& s, int32_t id, bool open) 
     const uint8_t want = open ? 1 : 0;
     if (s.expanded[static_cast<size_t>(id)] == want) return 0;
     tree_set_slot(s.expanded, s, id, want);
-    tree_flatten(self, s);
+    tree_schedule_flatten(self, s);
     if (s.on_expand != nullptr) s.on_expand(self, id, want != 0 ? 1 : 0, s.expand_user);
-    alg_widget_invalidate(self);
     return 1;
 }
 
@@ -665,11 +721,20 @@ void tree_paint(alg_widget self, TreeState& s, alg_canvas* canvas) {
     const alg_color chk_c = alg_widget_style_color(self, ALGUI_STYLE_TREE_CHECK_FG, kTreeCheckFg,
                                                    ALG_STYLE_ANY_STATE);
     const bool lines = tree_lines_on(self);
+    const float indent = lines ? tree_indent(self) : 0.0f;
 
     alg_canvas_push_clip_rect(canvas, &body);
-    for (int32_t d = 0; d < static_cast<int32_t>(s.visible.size()); ++d) {
+    const int32_t vis_n = static_cast<int32_t>(s.visible.size());
+    int32_t first = 0, last = vis_n;
+    if (row_h > 0.0f && vis_n > 0) {
+        first = static_cast<int32_t>(std::floor(s.vp.y / row_h));
+        if (first < 0) first = 0;
+        last = static_cast<int32_t>(std::ceil((s.vp.y + body.h) / row_h)) + 1;
+        if (last > vis_n) last = vis_n;
+    }
+    for (int32_t d = first; d < last; ++d) {
         const VisibleRow& e = s.visible[static_cast<size_t>(d)];
-        const float y = body.y + tree_row_top(self, d) - s.vp.y;
+        const float y = body.y + static_cast<float>(d) * row_h - s.vp.y;
         if (y + row_h < body.y || y > body.y + body.h) continue;   // 视口外的整条跳过（虚拟化）
         const alg_rect row{body.x - s.vp.x, y, body.w, row_h};
         const alg_rect row_bg{body.x, y, body.w, row_h};
@@ -704,7 +769,6 @@ void tree_paint(alg_widget self, TreeState& s, alg_canvas* canvas) {
         const alg_color fg = dim ? dim_c : text_c;
 
         if (lines && line_c.a > 0 && e.depth > 0) {
-            const float indent = tree_indent(self);
             const float cy = y + row_h * 0.5f;
             for (int32_t lv = 0; lv < e.depth; ++lv) {
                 const float lx = body.x + indent * static_cast<float>(lv) + 4.0f + box * 0.5f -
@@ -786,7 +850,7 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         case ALG_WE_POINTER_MOVE: {
             if (s->vp.bar(true) || s->vp.bar(false)) alg_widget_invalidate(self);
             const alg_rect body = alg_widget_get_bounds(self);
-            tree_sync_vp(self, *s, body);
+            tree_sync_vp(self, *s, body, /*fast_hit=*/true);
             const int32_t d = tree_display_at(self, *s, info->x, info->y);
             const int32_t id = tree_id_at(*s, d);
             if (id != s->hover) {
@@ -834,7 +898,7 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
 
         case ALG_WE_CURSOR_QUERY: {
             const alg_rect body = alg_widget_get_bounds(self);
-            tree_sync_vp(self, *s, body);
+            tree_sync_vp(self, *s, body, /*fast_hit=*/true);
             if ((s->vp.needs_v() &&
                  s->vp.in_bar_zone(true, alg_rect{0, 0, body.w, body.h}, info->x, info->y)) ||
                 (s->vp.needs_h() &&
@@ -1097,8 +1161,7 @@ void ALG_CALL algui_tree_set_model(alg_widget widget, const alg_item_model* mode
     tree_clear(*s);
     s->model = algui::extras::copy_item_model(model);
     s->nid = tree_count(widget, *s);
-    tree_flatten(widget, *s);
-    alg_widget_invalidate(widget);
+    tree_schedule_flatten(widget, *s);
 }
 
 void ALG_CALL algui_tree_notify(alg_widget widget) {
@@ -1112,7 +1175,29 @@ void ALG_CALL algui_tree_notify(alg_widget widget) {
     tree_flatten(widget, *s);
     s->sel = (sel >= 0 && tree_display_of(*s, sel) >= 0) ? sel : -1;
     s->lead = (s->sel >= 0) ? s->sel : ((lead >= 0 && tree_display_of(*s, lead) >= 0) ? lead : -1);
-    alg_widget_invalidate(widget);
+    tree_invalidate(widget, *s);
+}
+
+void ALG_CALL algui_tree_begin_update(alg_widget widget) {
+    auto* s = static_cast<TreeState*>(state_of(widget, kTreeMagic));
+    if (s == nullptr) return;
+    ++s->update_depth;
+}
+
+void ALG_CALL algui_tree_end_update(alg_widget widget) {
+    auto* s = static_cast<TreeState*>(state_of(widget, kTreeMagic));
+    if (s == nullptr || s->update_depth <= 0) return;
+    --s->update_depth;
+    if (s->update_depth == 0) {
+        if (s->pending_flatten) {
+            s->pending_flatten = false;
+            tree_flatten(widget, *s);
+        }
+        if (s->pending_invalidate) {
+            s->pending_invalidate = false;
+            alg_widget_invalidate(widget);
+        }
+    }
 }
 
 int32_t ALG_CALL algui_tree_expand(alg_widget widget, int32_t id, int32_t expand) {
@@ -1217,17 +1302,17 @@ int32_t ALG_CALL algui_tree_visible_ids(alg_widget widget, int32_t* out_ids, int
 void ALG_CALL algui_tree_collapse_all(alg_widget widget) {
     auto* s = static_cast<TreeState*>(state_of(widget, kTreeMagic));
     if (s == nullptr) return;
-    tree_walk_all(widget, *s, -1, false);
-    tree_flatten(widget, *s);
-    alg_widget_invalidate(widget);
+    std::fill(s->expanded.begin(), s->expanded.end(), 0);
+    tree_schedule_flatten(widget, *s);
 }
 
 void ALG_CALL algui_tree_expand_all(alg_widget widget) {
     auto* s = static_cast<TreeState*>(state_of(widget, kTreeMagic));
     if (s == nullptr) return;
+    const int32_t cnt = tree_count(widget, *s);
+    if (cnt > 0) tree_reserve(*s, std::min(cnt, kTreeMaxNodes) - 1);
     tree_walk_all(widget, *s, -1, true);
-    tree_flatten(widget, *s);
-    alg_widget_invalidate(widget);
+    tree_schedule_flatten(widget, *s);
 }
 
 const char* ALG_CALL algui_tree_node_text(alg_widget widget, int32_t id) {
@@ -1242,7 +1327,8 @@ void ALG_CALL algui_tree_set_node_text(alg_widget widget, int32_t id, const char
     tree_reserve(*s, id);
     if (tree_slot_ok(*s, id)) s->text[static_cast<size_t>(id)] = text_utf8 != nullptr ? text_utf8 : "";
     s->row_text_dirty = true;
-    alg_widget_invalidate(widget);
+    s->content_w_dirty = true;
+    tree_invalidate(widget, *s);
 }
 
 void ALG_CALL algui_tree_set_node_data(alg_widget widget, int32_t id, void* data) {
@@ -1267,8 +1353,12 @@ void ALG_CALL algui_tree_set_node_flags(alg_widget widget, int32_t id, int32_t f
     const auto changed = old ^ flags;
     if (!changed) return;
     old = flags;
-    if (changed & ALGUI_TREE_NODE_HIDDEN) tree_flatten(widget, *s);
-    alg_widget_invalidate(widget);
+    if (changed & ALGUI_TREE_NODE_CHECK) s->content_w_dirty = true;
+    if (changed & ALGUI_TREE_NODE_HIDDEN) {
+        tree_schedule_flatten(widget, *s);
+    } else {
+        tree_invalidate(widget, *s);
+    }
 }
 
 int32_t ALG_CALL algui_tree_node_flags(alg_widget widget, int32_t id) {
@@ -1308,15 +1398,15 @@ void ALG_CALL algui_tree_set_node_icon_state(alg_widget widget, int32_t id, int3
     tree_reserve(*s, id);
     if (!tree_slot_ok(*s, id)) return;
     TreeIconSlots& slot = s->icons[static_cast<size_t>(id)];
-    if (state == ALGUI_TREE_ICON_EXPANDED) {
-        slot.expanded = icon;
-    } else if (state == ALGUI_TREE_ICON_SELECTED) {
-        slot.selected = icon;
-    } else {
-        slot.normal = icon;
-    }
+    alg_image& dst = (state == ALGUI_TREE_ICON_EXPANDED) ? slot.expanded
+                   : (state == ALGUI_TREE_ICON_SELECTED) ? slot.selected
+                                                         : slot.normal;
+    if (dst == icon) return;
+    const bool had_icon = (dst != 0);
+    dst = icon;
+    if (had_icon != (icon != 0)) s->content_w_dirty = true;
     // 图标不改可见表（槽位本来就是"有图才占位"），也不改行高 —— 重绘就够
-    alg_widget_invalidate(widget);
+    tree_invalidate(widget, *s);
 }
 
 /// 父节点：库不存父子链（层级是模型的），所以这里按结构问一遍。
@@ -1477,10 +1567,11 @@ void ALG_CALL algui_tree_set_scroll(alg_widget widget, float y) {
     if (s == nullptr) return;
     const alg_rect body = alg_widget_get_bounds(widget);
     tree_sync_vp(widget, *s, body);
+    const float prev_y = s->vp.y;
     s->vp.y = y < 0.0f ? 0.0f : y;
     s->vp.clamp();
-    s->row_text_dirty = true;      // 视口变化后刷新可见文本。
-    alg_widget_invalidate(widget);
+    if (s->vp.y != prev_y) s->content_w_dirty = true;
+    tree_invalidate(widget, *s);
 }
 
 float ALG_CALL algui_tree_scroll_x(alg_widget widget) {
@@ -1495,8 +1586,7 @@ void ALG_CALL algui_tree_set_scroll_x(alg_widget widget, float x) {
     tree_sync_vp(widget, *s, body);
     s->vp.x = x < 0.0f ? 0.0f : x;
     s->vp.clamp();
-    s->row_text_dirty = true;      // 视口变化后刷新可见文本。
-    alg_widget_invalidate(widget);
+    tree_invalidate(widget, *s);
 }
 
 float ALG_CALL algui_tree_content_width(alg_widget widget) {

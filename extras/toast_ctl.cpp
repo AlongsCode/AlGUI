@@ -79,19 +79,40 @@ int32_t ALG_CALL toast_proc(alg_widget self, int32_t event,
             const float raw_dt = (info != nullptr && info->delta > 0.0f) ? info->delta : 16.0f;
             const float spring_dt = clamp_float(raw_dt, 1.0f, 100.0f);
             state->elapsed += raw_dt;
-            (void)alg_spring_step(&state->slide_x, spring_dt);
-            (void)alg_spring_step(&state->alpha, spring_dt);
+            const bool slide_was_active = alg_spring_is_active(&state->slide_x) != 0;
+            const bool alpha_was_active = alg_spring_is_active(&state->alpha) != 0;
+            const bool slide_still = slide_was_active && (alg_spring_step(&state->slide_x, spring_dt) != 0);
+            const bool alpha_still = alpha_was_active && (alg_spring_step(&state->alpha, spring_dt) != 0);
+            const bool springs_moved = slide_was_active || alpha_was_active;
             const float hold = style_num(self, ALGUI_STYLE_TOAST_DURATION, 2600.0f);
             const float anim = style_num(self, ALGUI_STYLE_TOAST_ANIM, 200.0f);
-            if (!state->closing && state->elapsed >= hold) toast_begin(self, state);
+            bool started_closing = false;
+            if (!state->closing && state->elapsed >= hold) {
+                toast_begin(self, state);
+                started_closing = true;
+            }
             if (state->closing && state->elapsed >= (anim > 0.0f ? anim : 1.0f)) {
                 toast_invalidate_shadow(self);
                 state->closed = 1;
                 alg_widget_destroy(self);        // 到点了自己销毁：调用方不用记着一堆提示控件
                 return 0;
             }
-            toast_invalidate_shadow(self);
-            return 1;
+            if (state->closing) {
+                toast_invalidate_shadow(self);
+                return 1;
+            }
+            if (springs_moved || started_closing) {
+                toast_invalidate_shadow(self);
+            }
+            if (slide_still || alpha_still) {
+                return 1;
+            }
+            // 入场弹簧已收敛：仅在到达停留时长时唤醒进入退场，静止停留期间零重绘。
+            const float rem_ms = hold - state->elapsed;
+            if (rem_ms > 0.0f) {
+                alg_widget_request_frame(self, rem_ms);
+            }
+            return 0;
         }
 
         case ALG_WE_POINTER_DOWN:

@@ -400,10 +400,21 @@ size_t edit_bytes_at_x(const EditClusters& clusters, float x, float scroll_x,
     return target - right[-1] <= *right - target ? clusters.byte(c - 1) : clusters.byte(c);
 }
 
-// 软换行只将空格和制表符视为空白断点。
+// 软换行将空格和制表符视为空白断点。
 bool cluster_is_space(std::string_view s, size_t pos) {
     if (pos >= s.size()) return false;
     return s[pos] == ' ' || s[pos] == '\t';
+}
+
+// 中日韩文字与全角标点允许在字边界直接折行，避免中英混排时整段退回早前的西文空格。
+bool cluster_is_cjk_breakable(std::string_view s, size_t pos) {
+    if (pos >= s.size()) return false;
+    const uint32_t cp = decode_codepoint(s, pos);
+    return (cp >= 0x2E80u && cp <= 0x9FFFu) ||
+           (cp >= 0xAC00u && cp <= 0xD7AFu) ||
+           (cp >= 0xF900u && cp <= 0xFAFFu) ||
+           (cp >= 0xFF00u && cp <= 0xFFEFu) ||
+           (cp >= 0x20000u && cp <= 0x2FA1Fu);
 }
 
 /// 前置声明：编辑框的样式属性读取在整个文件里被多处用到，而行模型/命中那几段
@@ -563,15 +574,17 @@ int32_t edit_wrap_row(std::string_view text, const EditClusters& clusters,
     const int32_t hard_cluster = clusters.before(static_cast<size_t>(hard_end));
     // ① 按宽度贪心：能放下就继续放。last_fit = 最后一个"放得下"的簇边界。
     int32_t last_fit = line_start;
-    int32_t last_space = -1;          ///< 最后跳过的"可断点"位置（空格/制表）
+    int32_t last_break = -1;          ///< 最后经过的"可断点"位置（空白或 CJK 字符之后）
     int32_t c = base_cluster;
     while (c < hard_cluster) {
         const float x = widths[static_cast<size_t>(c) + 1] - base_x;
         if (x > avail_w && c > base_cluster) break;    // 放不下了（② 至少放一个，见下）
+        const int32_t cur_byte = clusters.byte(c);
         last_fit = clusters.byte(c + 1);
-        // ⑤ 记录"行尾空白"的位置：真断行时要把空白留在当前行
-        if (cluster_is_space(text, clusters.byte(c))) {
-            last_space = last_fit;
+        // 记录可断点：空白或 CJK 字符之后（折行时保留在当前行尾）
+        if (cluster_is_space(text, static_cast<size_t>(cur_byte)) ||
+            cluster_is_cjk_breakable(text, static_cast<size_t>(cur_byte))) {
+            last_break = last_fit;
         }
         ++c;
     }
@@ -581,13 +594,14 @@ int32_t edit_wrap_row(std::string_view text, const EditClusters& clusters,
         const int32_t one = clusters.byte(base_cluster + 1);
         return one < hard_end ? one : hard_end;
     }
-    // ⑤ 行尾有空白就把它留在这行（下一个视觉行以非空白开头）
-    if (last_space >= line_start && last_space < last_fit) last_fit = last_space;
-    // ③ 断点两侧都不是分隔符 → 向左回退到词边界（"不在词中间断行"）
-    const bool on_space_right = cluster_is_space(text, static_cast<size_t>(last_fit));
+    // ③ 断点两侧都不是空白/CJK 时才回退到词边界（"不在西文词中间断行"）
+    const bool break_right = cluster_is_space(text, static_cast<size_t>(last_fit)) ||
+                             cluster_is_cjk_breakable(text, static_cast<size_t>(last_fit));
     const size_t before = cluster_prev(text, static_cast<size_t>(last_fit));
-    const bool on_space_left = cluster_is_space(text, before);
-    if (!on_space_right && !on_space_left) {
+    const bool break_left = cluster_is_space(text, before) ||
+                            cluster_is_cjk_breakable(text, before);
+    if (!break_right && !break_left) {
+        if (last_break > line_start && last_break < last_fit) return last_break;
         // 只找本行内的词头。长单词硬切时不必回扫前面已经排好的行。
         const auto row = text.substr(line_start, last_fit - line_start);
         const int32_t word = line_start + static_cast<int32_t>(word_prev_start(row, row.size()));
@@ -1817,13 +1831,63 @@ void EditPaint::selection() const {
 void EditPaint::text_rows() const {
     const char* drawing = show_placeholder ? placeholder : display.c_str();
     if (show_placeholder) {
-        const float hint_y = multiline ? inner_y : body.y + 1.0f;
-        const float hint_h = multiline ? inner_h : std::max(1.0f, body.h - 2.0f);
-        const alg_rect hint{body.x + inner.x, hint_y, inner_w, hint_h};
         const alg_color color =
             alg_widget_style_color(widget, ALGUI_STYLE_PLACEHOLDER_COLOR, kPlaceholderFg, slot);
-        alg_canvas_draw_text(canvas, widget, drawing, &hint, color, ALG_ALIGN_LEFT,
-                             multiline ? ALG_VALIGN_TOP : ALG_VALIGN_MIDDLE);
+        if (multiline) {
+            const bool wrap = style_flag(widget, ALGUI_STYLE_WORD_WRAP) != 0;
+            const std::string_view ph(drawing);
+            EditClusters ph_clusters;
+            std::vector<float> ph_widths;
+            if (wrap) {
+                ph_clusters.build(ph);
+                ph_widths.reserve(ph_clusters.offsets.size());
+                const float pad = inner.x;
+                size_t s0 = 0;
+                for (;;) {
+                    const size_t nl = ph.find('\n', s0);
+                    const auto seg = edit_shape_line(widget, ph.substr(s0, nl - s0));
+                    for (float x : seg) ph_widths.push_back(pad + x);
+                    if (nl == std::string_view::npos) break;
+                    s0 = nl + 1;
+                }
+            }
+            const int32_t total = static_cast<int32_t>(ph.size());
+            int32_t hard_start = 0;
+            float row_y = inner_y;
+            const alg_rect clip_r{body.x + inner.x, inner_y, inner_w, inner_h};
+            alg_canvas_push_clip_rect(canvas, &clip_r);
+            for (;;) {
+                int32_t hard_end = hard_start;
+                while (hard_end < total && ph[static_cast<size_t>(hard_end)] != '\n') ++hard_end;
+                const bool has_nl = hard_end < total;
+                int32_t row_start = hard_start;
+                for (;;) {
+                    const int32_t row_end = wrap
+                        ? edit_wrap_row(ph, ph_clusters, ph_widths, row_start, inner_w, hard_end)
+                        : hard_end;
+                    if (row_y >= inner_y + inner_h) break;
+                    if (row_end > row_start) {
+                        const std::string line(ph.substr(static_cast<size_t>(row_start),
+                                                         static_cast<size_t>(row_end - row_start)));
+                        const alg_rect lr{body.x + inner.x, row_y, inner_w, line_h};
+                        alg_canvas_draw_text(canvas, widget, line.c_str(), &lr, color,
+                                             ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+                    }
+                    row_y += line_h;
+                    if (row_end >= hard_end) break;
+                    row_start = row_end;
+                }
+                if (!has_nl || row_y >= inner_y + inner_h) break;
+                hard_start = hard_end + 1;
+            }
+            alg_canvas_pop_clip(canvas);
+        } else {
+            const float hint_y = body.y + 1.0f;
+            const float hint_h = std::max(1.0f, body.h - 2.0f);
+            const alg_rect hint{body.x + inner.x, hint_y, inner_w, hint_h};
+            alg_canvas_draw_text(canvas, widget, drawing, &hint, color, ALG_ALIGN_LEFT,
+                                 ALG_VALIGN_MIDDLE);
+        }
     } else if (drawing[0] != '\0') {
         const alg_color color = fg;
         const alg_color sel_text =
@@ -2352,8 +2416,12 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
             if (info != nullptr && edit_hit_clear_button(self, info->x, info->y)) {
                 return 1;
             }
-            // 双击按词选择，选区边界始终落在字符簇之间。
+            // 双击按词选择，选区边界始终落在字符簇之间；phase=4 允许宿主先拦截处理。
             state->dragging = 0;
+            if (state->drag_hook && info != nullptr &&
+                state->drag_hook(self, 4, info->x, info->y, info->shift, info->ctrl, state->drag_hook_user) != 0) {
+                return 1;
+            }
             state->goal_x = -1.0f;               // 双击选词：同上，目标列作废
             state->goal_caret = -1;
             state->caret_affinity = 1;           // 双击后将光标留在指针所在行。

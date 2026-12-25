@@ -817,6 +817,14 @@ bool parse_statement_call(std::string_view stmt, ParsedCall& out, bool top_level
                 }
                 if (cp == '.' || cp == 0xff0e) { expect_opnd = true; i = nx; continue; }
                 if (cp == '#' || cp == '&') { expect_opnd = true; i = nx; continue; }
+                if ((cp == ':' || cp == 0xff1a) && nx < hi) {
+                    const uint32_t next_cp = decode_codepoint(code, nx);
+                    if (next_cp == ':' || next_cp == 0xff1a) {
+                        expect_opnd = true;
+                        i = next_codepoint(code, nx);
+                        continue;
+                    }
+                }
                 if (is_easy_ident_cp(cp)) {
                     size_t j = nx;
                     while (j < hi && is_easy_ident_cp(decode_codepoint(code, j))) j = next_codepoint(code, j);
@@ -910,6 +918,14 @@ bool parse_statement_call(std::string_view stmt, ParsedCall& out, bool top_level
                 expect_opnd = true;
                 i = nx;
                 continue;
+            }
+            if ((cp == ':' || cp == 0xff1a) && nx < hi) {
+                const uint32_t next_cp = decode_codepoint(code, nx);
+                if (next_cp == ':' || next_cp == 0xff1a) {
+                    expect_opnd = true;
+                    i = next_codepoint(code, nx);
+                    continue;
+                }
             }
             if (is_easy_ident_cp(cp)) {
                 size_t j = nx;
@@ -1036,6 +1052,13 @@ bool parse_statement_call(std::string_view stmt, ParsedCall& out, bool top_level
                                     else if (cp2 == '{' || cp2 == 0xff5b) ++c;
                                     else if (cp2 == '}' || cp2 == 0xff5d) c = std::max(0, c - 1);
                                     else if ((cp2 == ':' || cp2 == 0xff1a) && p == 0 && b == 0 && c == 0) {
+                                        if (kn < item.size()) {
+                                            const uint32_t nc = decode_codepoint(item, kn);
+                                            if (nc == ':' || nc == 0xff1a) {
+                                                k = next_codepoint(item, kn);
+                                                continue;
+                                            }
+                                        }
                                         colon_pos = ks;
                                         colon_len = kn - ks;
                                         return true;
@@ -1126,6 +1149,14 @@ bool parse_statement_call(std::string_view stmt, ParsedCall& out, bool top_level
             expect_member = true;
             i = next;
             continue;
+        }
+        if ((cp == ':' || cp == 0xff1a) && has_chain && !expect_member && next < hi) {
+            const uint32_t next_cp = decode_codepoint(code, next);
+            if (next_cp == ':' || next_cp == 0xff1a) {
+                expect_member = true;
+                i = next_codepoint(code, next);
+                continue;
+            }
         }
         if ((cp == '[' || cp == 0xff3b) && has_chain && !expect_member) {
             size_t cp_pos = 0, cp_len = 0;

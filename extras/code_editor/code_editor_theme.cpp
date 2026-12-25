@@ -281,11 +281,28 @@ alg_color variable_color(const ResolvedEditorTheme& theme, Declaration kind, boo
     }
 }
 
+namespace {
+
+bool match_scope_sep(std::string_view text, size_t pos, size_t& after_sep) noexcept {
+    if (pos >= text.size()) return false;
+    const uint32_t c1 = decode_codepoint(text, pos);
+    if (c1 != ':' && c1 != 0xff1au) return false;
+    const size_t n1 = next_codepoint(text, pos);
+    if (n1 >= text.size()) return false;
+    const uint32_t c2 = decode_codepoint(text, n1);
+    if (c2 != ':' && c2 != 0xff1au) return false;
+    after_sep = next_codepoint(text, n1);
+    return true;
+}
+
+} // namespace
+
 std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& editor,
                          int row, std::string_view text) {
     std::vector<Span> result;
     size_t depth = 0;
     bool after_dot = false;
+    bool after_scope = false;
     bool after_value = false;
     const auto bracket_color_at = [&](size_t d) -> alg_color {
         if (editor.palette.custom_bracket_palette && !editor.palette.bracket_colors.empty()) {
@@ -309,12 +326,19 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
             i = skip_easy_string(text, i, cp, text.size());
             result.push_back({start, i, theme.string_lit});
             after_dot = false;
+            after_scope = false;
             after_value = true;
             continue;
         }
-        // #常量名 / #枚举.成员
+        // #常量名 / #前缀::常量名 / #枚举.成员 / #前缀::枚举.成员
         if (cp == '#' && i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) {
             while (i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) i = next_codepoint(text, i);
+            size_t after_sep = 0;
+            while (match_scope_sep(text, i, after_sep) && after_sep < text.size() &&
+                   is_easy_ident_cp(decode_codepoint(text, after_sep))) {
+                i = after_sep;
+                while (i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) i = next_codepoint(text, i);
+            }
             if (i < text.size()) {
                 const uint32_t dot_cp = decode_codepoint(text, i);
                 if (dot_cp == '.' || dot_cp == 0xff0e) {
@@ -327,6 +351,22 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
             }
             result.push_back({start, i, theme.constant});
             after_dot = false;
+            after_scope = false;
+            after_value = true;
+            continue;
+        }
+        // &子程序 / &前缀::子程序（排除逻辑运算符 &&）
+        if (cp == '&' && i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) {
+            while (i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) i = next_codepoint(text, i);
+            size_t after_sep = 0;
+            while (match_scope_sep(text, i, after_sep) && after_sep < text.size() &&
+                   is_easy_ident_cp(decode_codepoint(text, after_sep))) {
+                i = after_sep;
+                while (i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) i = next_codepoint(text, i);
+            }
+            result.push_back({start, i, theme.function});
+            after_dot = false;
+            after_scope = false;
             after_value = true;
             continue;
         }
@@ -337,12 +377,21 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
                 i = close + 1;
                 result.push_back({start, i, theme.classic_easy_light ? kClassicNavy : theme.number_lit});
                 after_dot = false;
+                after_scope = false;
                 after_value = true;
                 continue;
             }
         }
         if (cp == '.' || cp == 0xff0e) {
             after_dot = true;
+            after_scope = false;
+            after_value = false;
+            continue;
+        }
+        if (size_t after_sep = 0; match_scope_sep(text, start, after_sep)) {
+            i = after_sep;
+            after_dot = false;
+            after_scope = true;
             after_value = false;
             continue;
         }
@@ -353,6 +402,7 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
             result.push_back({start, i, bracket_color_at(depth)});
             if (opening) ++depth;
             after_dot = false;
+            after_scope = false;
             after_value = closing;
         } else if (is_easy_ident_cp(cp)) {
             while (i < text.size() && is_easy_ident_cp(decode_codepoint(text, i))) i = next_codepoint(text, i);
@@ -367,11 +417,23 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
                 else break;
             }
             const bool is_call = look.starts_with('(') || look.starts_with("（");
+            size_t after_sep = 0;
+            const bool before_scope = !(cp >= '0' && cp <= '9') &&
+                match_scope_sep(text, i, after_sep) && after_sep < text.size() &&
+                is_easy_ident_cp(decode_codepoint(text, after_sep));
             if (after_dot) {
                 if (!is_call) {
                     result.push_back({start, i, variable_color(theme, Declaration::Member, false)});
                 } else {
                     result.push_back({start, i, theme.function});
+                }
+            } else if (before_scope) {
+                // 作用域限定前缀（程序集/模块/支持库名），保持正文色不误染为局部变量或关键字。
+            } else if (after_scope) {
+                if (is_call) {
+                    result.push_back({start, i, theme.function});
+                } else {
+                    result.push_back({start, i, variable_color(theme, Declaration::Global, false)});
                 }
             } else if (editor.source_mode && row >= 0 &&
                        static_cast<size_t>(row) < editor.declarations.size() &&
@@ -405,6 +467,7 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
                 result.push_back({start, i, theme.number_lit});
             }
             after_dot = false;
+            after_scope = false;
             after_value = true;
         } else {
             if (theme.classic_easy_light &&
@@ -415,6 +478,7 @@ std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& edi
                 result.push_back({start, i, kClassicNavy});
             }
             after_dot = false;
+            after_scope = false;
             after_value = false;
         }
     }
@@ -499,15 +563,28 @@ std::string format_easy_statement(std::string_view raw) {
         const std::string_view rem = trimmed.substr(start);
         if (rem.starts_with("&&")) { emit_binary_op("且"); i = start + 2; continue; }
         if (rem.starts_with("||")) { emit_binary_op("或"); i = start + 2; continue; }
-        // #常量 / &子程序指针
+        // #常量 / &子程序指针（支持 #前缀::常量 与 &前缀::子程序，全角 ：： 归一化为 ::）
         if ((cp == '#' || cp == '&') && next < trimmed.size() &&
             is_easy_ident_cp(decode_codepoint(trimmed, next))) {
             size_t j = next;
             while (j < trimmed.size() && is_easy_ident_cp(decode_codepoint(trimmed, j))) {
                 j = next_codepoint(trimmed, j);
             }
+            std::string tok;
+            tok.append(trimmed.data() + start, j - start);
+            size_t after_sep = 0;
+            while (match_scope_sep(trimmed, j, after_sep) && after_sep < trimmed.size() &&
+                   is_easy_ident_cp(decode_codepoint(trimmed, after_sep))) {
+                size_t k = after_sep;
+                while (k < trimmed.size() && is_easy_ident_cp(decode_codepoint(trimmed, k))) {
+                    k = next_codepoint(trimmed, k);
+                }
+                tok += "::";
+                tok.append(trimmed.data() + after_sep, k - after_sep);
+                j = k;
+            }
             if (prev == PrevTok::Value || prev == PrevTok::Ident || prev == PrevTok::UnaryKw) ensure_space();
-            out.append(trimmed.data() + start, j - start);
+            out += tok;
             prev = PrevTok::Value;
             i = j;
             continue;
@@ -592,6 +669,13 @@ std::string format_easy_statement(std::string_view raw) {
             continue;
         }
         if (cp == ':' || cp == 0xff1a) {
+            if (size_t after_sep = 0; match_scope_sep(trimmed, start, after_sep)) {
+                strip_trailing_space();
+                out += "::";
+                prev = PrevTok::Dot;
+                i = after_sep;
+                continue;
+            }
             strip_trailing_space();
             out += ": ";
             prev = PrevTok::Op;

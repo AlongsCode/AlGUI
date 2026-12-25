@@ -426,6 +426,7 @@ void ALG_CALL combo_list_select(alg_widget list, int32_t id, void* user) {
 
 void combo_open(alg_widget self, ComboState& s) {
     if (combo_live_list(s) != 0) return;              // 已经开着
+    algui_tooltip_hide(self);
     // 创建弹层前通知应用，以便按需填充列表。
     if (s.on_dropdown != nullptr && s.on_dropdown(self, s.dropdown_user) != 0) return;
     s.find_buf.clear();                                     // 每次弹出都从"空前缀"开始找
@@ -577,7 +578,9 @@ void combo_paint(alg_widget self, ComboState& s, alg_canvas* canvas) {
     const bool open = s.list != 0 && state_of(s.list, kListMagic) != 0;
     if (open && index != ALG_STATE_PRESSED && index != ALG_STATE_DISABLED) index = ALG_STATE_HOVER;
 
-    const auto defaults = algui::extras::palette({255, 255, 255, 255});
+    const alg_color norm_bg = alg_widget_style_color(
+        self, ALG_STYLE_BACKGROUND, alg_color{255, 255, 255, 255}, ALG_STATE_NORMAL);
+    const auto defaults = algui::extras::palette(norm_bg);
     const alg_color base = index == ALG_STATE_PRESSED ? defaults.pressed
                          : index == ALG_STATE_HOVER ? defaults.hover : defaults.surface;
     const alg_color bg = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, base, index);
