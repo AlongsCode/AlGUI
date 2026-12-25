@@ -1303,5 +1303,6 @@
 #define algui_dock_set_pane_key (alg_plugin_host_api_()->pfn_algui_dock_set_pane_key)
 #define algui_dock_export_layout (alg_plugin_host_api_()->pfn_algui_dock_export_layout)
 #define algui_dock_import_layout (alg_plugin_host_api_()->pfn_algui_dock_import_layout)
+#define algui_console_on_context_menu (alg_plugin_host_api_()->pfn_algui_console_on_context_menu)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */

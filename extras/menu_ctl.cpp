@@ -66,6 +66,7 @@ struct MenuState {
     alg_widget panel =  0;         ///< 视图：所属弹层面板
     int32_t  level_parent = -1;          ///< 视图：本层挂在哪个条目下（-1 = 最外层）
     int32_t  lead = -1;                  ///< 视图：当前高亮条目（-1 = 无）
+    int32_t  press_item = -1;            ///< 视图：左键按下时命中的条目，等抬起到同一条目才触发
     alg_widget sub_panel =  0;     ///< 视图：开着的子层
     alg_widget parent_view =  0;
     int32_t  sub_index = -1;
@@ -612,6 +613,7 @@ int32_t ALG_CALL menu_view_proc(alg_widget self, int32_t event,
         case ALG_WE_POINTER_DOWN: {
             menu_keep_ancestors(*s);
             s->hover_target = kNoHoverAction;
+            s->press_item = -1;
             const alg_rect body = alg_widget_get_bounds(self);
             const alg_rect local_box{0.0f, 0.0f, body.w, body.h};
             if (s->vp.needs_v()) {
@@ -632,23 +634,34 @@ int32_t ALG_CALL menu_view_proc(alg_widget self, int32_t event,
             if (hit < 0) return 1;
             const MenuItemDef& it = def_state->items[static_cast<size_t>(hit)];
             if (!menu_item_selectable(it)) return 1;
-            if (it.flags & ALGUI_MENU_ITEM_SUB) {
-                menu_open_sub(self, *s, hit);
-                return 1;
-            }
-            menu_pick(menu_def_widget(self, *s), *def_state, hit);
-            algui_menu_close(menu_def_widget(self, *s));      // 选了就整链关
+            s->press_item = hit;                 // 按下只记状态，等左键抬起再触发
             return 1;
         }
 
-        case ALG_WE_POINTER_UP:
+        case ALG_WE_POINTER_UP: {
             if (s->vp.dragging != 0 || s->vp.arrow_dir != 0 || s->vp.track_press_axis != 0) {
                 s->vp.dragging = 0;
                 s->vp.release_bar_press();
                 alg_widget_invalidate(self);
                 return 1;
             }
-            return 0;
+            const int32_t pressed = s->press_item;
+            s->press_item = -1;
+            if (pressed < 0) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const int32_t hit = menu_hit(style_src, *def_state, s->level_parent, info->x,
+                                         info->y + s->vp.y, body.w);
+            if (hit != pressed) return 1;        // 抬起时已移出该条目：不触发
+            const MenuItemDef& it = def_state->items[static_cast<size_t>(pressed)];
+            if (!menu_item_selectable(it)) return 1;
+            if (it.flags & ALGUI_MENU_ITEM_SUB) {
+                menu_open_sub(self, *s, pressed);
+                return 1;
+            }
+            menu_pick(menu_def_widget(self, *s), *def_state, pressed);
+            algui_menu_close(menu_def_widget(self, *s));      // 选了就整链关
+            return 1;
+        }
 
         case ALG_WE_WHEEL: {
             const alg_rect body = alg_widget_get_bounds(self);

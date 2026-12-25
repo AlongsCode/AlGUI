@@ -79,6 +79,12 @@ ALG_API void    ALG_CALL algui_console_on_submit(alg_widget widget, algui_consol
 typedef void (ALG_CALL *algui_console_activate_fn)(alg_widget widget, int32_t index, void* user);
 ALG_API void    ALG_CALL algui_console_on_activate(alg_widget widget,
                                                    algui_console_activate_fn fn, void* user);
+/* 右键回调提供控件句柄与窗口坐标（鼠标位置），应用可调用 algui_menu_popup 显示菜单。
+   右键不改变选区，也不触发激活；没挂钩子时返回 0 让窗口级右键接手。 */
+typedef int32_t (ALG_CALL *algui_console_context_menu_fn)(alg_widget widget, float x, float y,
+                                                          void* user);
+ALG_API void    ALG_CALL algui_console_on_context_menu(alg_widget widget,
+                                                       algui_console_context_menu_fn fn, void* user);
 /* 仅当是否滚动到底部的状态发生变化时调用。 */
 typedef void (ALG_CALL *algui_console_stick_fn)(alg_widget widget, int32_t at_bottom, void* user);
 ALG_API void    ALG_CALL algui_console_on_stick_change(alg_widget widget,
