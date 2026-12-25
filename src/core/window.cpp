@@ -629,8 +629,9 @@ void Window::repaint_region(const RectF& region) {
 
     surface_->begin();
     Canvas& c = surface_->canvas();
-    c.fill_rect(area, background_);          // 只清脏区（不能整目标 Clear）
+    // 分数 DPI 下，抗锯齿填充可能覆盖硬裁剪外半个像素。清底和内容共用裁剪，避免逐帧积色。
     c.push_clip_rect(area);
+    c.fill_rect(area, background_);
     if (title_bar_ != nullptr) {
         const auto& styles = title_bar_->style_values();
         c.fill_rect({0.0f, 0.0f, client_.w, title_height_},
