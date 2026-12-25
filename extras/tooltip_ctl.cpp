@@ -38,6 +38,15 @@ alg_rect tooltip_host_rect(const TooltipHost& h) {
     return h.has_anchor ? h.anchor : alg_widget_get_bounds(h.target);
 }
 
+/// 宿主自身及其所有祖先都必须可见，隐藏 Dock 页里的控件不应再触发提示。
+bool tooltip_target_visible(alg_widget target) {
+    if (target == 0) return false;
+    for (alg_widget w = target; w != 0; w = alg_widget_parent(w)) {
+        if (alg_widget_is_visible(w) == 0) return false;
+    }
+    return true;
+}
+
 struct TooltipService {
     alg_window win;
     TooltipHost hosts[kTooltipHostCap];
@@ -281,6 +290,7 @@ void tooltip_hide_service(TooltipService& s) {
 
 /// 弹出某个宿主的提示（立刻；延时由调用方/轮询器掌握）
 void tooltip_show_host(TooltipService& s, TooltipHost& host) {
+    if (!tooltip_target_visible(host.target)) return;
     alg_widget w = tooltip_ensure_widget(s, true);
     if (w == 0 || host.text[0] == '\0') return;
     alg_widget_set_text(w, host.text);
@@ -332,10 +342,11 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
                                           : alg_widget_get_bounds(s->shown_target);
                 const bool inside = has_ptr && px >= host.x && px <= host.x + host.w &&
                                     py >= host.y && py <= host.y + host.h;
+                const bool visible = tooltip_target_visible(s->shown_target);
                 const float autopop = alg_widget_style_number(self, ALGUI_STYLE_TOOLTIP_AUTOPOP_MS,
                                                               5000.0f, ALG_STYLE_ANY_STATE);
-                if (!inside || s->shown_ms >= autopop) {
-                    if (!inside) {
+                if (!inside || !visible || s->shown_ms >= autopop) {
+                    if (!inside || !visible) {
                         s->left_ms = 0.0f;                        // 交给 reshow 计时
                     } else {
                         s->popped_target = s->shown_target;       // 自动收：指针不离开就别再弹
@@ -356,6 +367,7 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
             for (int32_t i = 0; i < s->host_count; ++i) {
                 TooltipHost& h = s->hosts[i];
                 if (h.target == 0 || h.text[0] == '\0') continue;
+                if (!tooltip_target_visible(h.target)) continue;
                 const alg_rect b = tooltip_host_rect(h);
                 if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
                     hit = &h;
