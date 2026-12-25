@@ -462,9 +462,11 @@ void menu_open_sub(alg_widget self, MenuState& s, int32_t index) {
     alg_widget style_src = menu_style_owner(self, s);
     float w = 0.0f, h = 0.0f;
     menu_level_size(self, style_src, *def_state, index, &w, &h);
-    // 子菜单默认靠右展开，空间不足时改为向左。
-    float x = ir.x + ir.w - 4.0f;
-    if (x + w + 2.0f > root_rect.x + root_rect.w) x = ir.x - w - 2.0f + 4.0f;
+    // 子菜单默认靠右展开，空间不足时改为向左；与父菜单留 4px 间隙，
+    // 避免子菜单边框压进父菜单内部形成一条细竖线。
+    const float sub_gap = 4.0f;
+    float x = ir.x + ir.w + sub_gap;
+    if (x + w + 2.0f > root_rect.x + root_rect.w) x = ir.x - w - sub_gap;
     float y = ir.y - menu_pad(style_src);
     if (y + h > root_rect.y + root_rect.h) y = root_rect.y + root_rect.h - h;
     if (y < root_rect.y) y = root_rect.y;
