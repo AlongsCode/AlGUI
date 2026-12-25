@@ -422,6 +422,12 @@ inline void list_grid_metrics(alg_widget self, const ListViewState& s, float ava
     pad = std::max(0.0f, lv_style_num(self, ALGUI_STYLE_LIST_CELL_PAD, 6.0f));
     const float usable = std::max(0.0f, avail_w - pad * 2.0f);
     cols = std::max(1, static_cast<int32_t>((usable + gap) / (tile_w + gap)));
+    if (lv_style_num(self, ALGUI_STYLE_LIST_GRID_STRETCH, 0.0f) > 0.5f) {
+        // 把除不尽的剩余宽度均摊给每一格，避免面板拉宽/拉窄时右侧忽大忽小，
+        // 同时给图标下的文字留出更多宽度。
+        const float used = static_cast<float>(cols) * tile_w + static_cast<float>(cols - 1) * gap;
+        if (usable > used) tile_w += (usable - used) / static_cast<float>(cols);
+    }
 }
 
 // A group header breaks the tile row. Store only group positions and the

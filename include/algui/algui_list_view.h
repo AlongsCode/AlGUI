@@ -27,6 +27,7 @@ extern "C" {
 #define ALGUI_STYLE_LIST_CELL_PAD          "list-cell-pad"           /* 数：单元格左右内缩，默认 12 */
 #define ALGUI_STYLE_LIST_TILE_WIDTH        "list-tile-width"         /* 数：图标/平铺模式每格宽度（ICON 默认 72 / TILE 默认 116） */
 #define ALGUI_STYLE_LIST_TILE_HEIGHT       "list-tile-height"        /* 数：图标/平铺模式每格高度（ICON 默认 64 / TILE 默认 30） */
+#define ALGUI_STYLE_LIST_GRID_STRETCH      "list-grid-stretch"       /* 数：1 = 图标/平铺网格把剩余宽度均摊到每格，0 = 固定格宽 */
 #define ALGUI_STYLE_LIST_ICON_SIZE         "list-icon-size"          /* 数：LIST/ICON/TILE 模式图标边长（ICON 默认 24 / 其余默认 16） */
 #define ALGUI_STYLE_LIST_ITEM_GAP          "list-item-gap"           /* 数：ICON/TILE 网格项间距，默认 4 */
 /* 第 0 列文字的每层缩进量，默认 18 像素。 */
