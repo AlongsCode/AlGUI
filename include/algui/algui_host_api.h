@@ -1339,6 +1339,9 @@ typedef struct alg_host_api {
     void (ALG_CALL *pfn_algui_page_host_on_back)(alg_widget host, int swipe_enabled, alg_click_fn callback, void* user);
     void (ALG_CALL *pfn_algui_page_host_on_shown)(alg_widget host, alg_click_fn callback, void* user);
     void (ALG_CALL *pfn_algui_code_editor_on_cell_activate)(alg_widget editor, algui_code_editor_cell_activate_fn fn, void* user);
+    int32_t (ALG_CALL *pfn_algui_dock_set_pane_key)(alg_widget host, alg_widget body, const char* key_utf8);
+    const char* (ALG_CALL *pfn_algui_dock_export_layout)(alg_widget host);
+    int32_t (ALG_CALL *pfn_algui_dock_import_layout)(alg_widget host, const char* layout_utf8);
 } alg_host_api;
 
 /* Passed by an AlGUI host when initializing external widget plugins. */

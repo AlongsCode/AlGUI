@@ -68,6 +68,17 @@ ALG_API int32_t ALG_CALL algui_dock_splitter_rect(alg_widget host, alg_widget bo
 ALG_API int32_t ALG_CALL algui_dock_indicator_rect(alg_widget host, int32_t side,
                                                    int32_t outer, alg_rect* out);
 ALG_API int32_t ALG_CALL algui_dock_preview_rect(alg_widget host, alg_rect* out);
+/* Assign a stable UTF-8 key to a pane body for layout snapshots. Keys must be
+ * unique within the main dock host. */
+ALG_API int32_t ALG_CALL algui_dock_set_pane_key(alg_widget host, alg_widget body, const char* key_utf8);
+/* Export/import the complete dock layout as UTF-8 JSON: docked split tree,
+ * tab groups and selection, split fractions, parked/auto-hidden panes, and
+ * floating windows with their bounds and contents. Import matches panes by
+ * key (falling back to their title) and restores the layout in place.
+ * The export pointer is owned by the host and remains valid until the next
+ * export or import call on that host. */
+ALG_API const char* ALG_CALL algui_dock_export_layout(alg_widget host);
+ALG_API int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_utf8);
 
 #ifdef __cplusplus
 }

@@ -1300,5 +1300,8 @@
 #define algui_page_host_on_back (alg_plugin_host_api_()->pfn_algui_page_host_on_back)
 #define algui_page_host_on_shown (alg_plugin_host_api_()->pfn_algui_page_host_on_shown)
 #define algui_code_editor_on_cell_activate (alg_plugin_host_api_()->pfn_algui_code_editor_on_cell_activate)
+#define algui_dock_set_pane_key (alg_plugin_host_api_()->pfn_algui_dock_set_pane_key)
+#define algui_dock_export_layout (alg_plugin_host_api_()->pfn_algui_dock_export_layout)
+#define algui_dock_import_layout (alg_plugin_host_api_()->pfn_algui_dock_import_layout)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */
