@@ -1,8 +1,86 @@
 #include "code_editor_internal.h"
+#include "../base/edit_line.h"
 
 #include <cmath>
 
 namespace algui::code_editor {
+
+namespace {
+
+struct BracketTok {
+    size_t start = 0;
+    size_t end = 0;
+    uint8_t family = 0; // 1=(), 2=[], 3={}
+    bool is_open = false;
+};
+
+bool find_matching_bracket_bytes(std::string_view text, size_t caret_byte,
+                                 size_t& a0, size_t& a1, size_t& b0, size_t& b1) {
+    if (text.empty() || text.size() > 4096u) return false;
+    std::vector<BracketTok> toks;
+    toks.reserve(16);
+    for (size_t i = 0; i < text.size();) {
+        const size_t start = i;
+        const uint32_t cp = decode_codepoint(text, i);
+        const size_t next = next_codepoint(text, i);
+        if (cp == '\'' || cp == 0x2018u || cp == 0x2019u ||
+            (cp == '/' && next < text.size() && text[next] == '/')) {
+            break; // line-end comment
+        }
+        if (cp == '"' || cp == 0x201cu) {
+            i = skip_easy_string(text, next, cp, text.size());
+            continue;
+        }
+        uint8_t fam = 0;
+        bool open = false;
+        if (cp == '(' || cp == 0xff08u) { fam = 1; open = true; }
+        else if (cp == ')' || cp == 0xff09u) { fam = 1; open = false; }
+        else if (cp == '[' || cp == 0xff3bu || cp == 0x3010u) { fam = 2; open = true; }
+        else if (cp == ']' || cp == 0xff3du || cp == 0x3011u) { fam = 2; open = false; }
+        else if (cp == '{' || cp == 0xff5bu) { fam = 3; open = true; }
+        else if (cp == '}' || cp == 0xff5du) { fam = 3; open = false; }
+        if (fam != 0) toks.push_back(BracketTok{start, next, fam, open});
+        i = next;
+    }
+    if (toks.size() < 2u) return false;
+    int hit = -1;
+    for (size_t k = 0; k < toks.size(); ++k) {
+        if (toks[k].end == caret_byte) {
+            hit = static_cast<int>(k);
+            if (!toks[k].is_open) break; // prefer closing bracket immediately before caret
+        } else if (toks[k].start == caret_byte) {
+            if (hit < 0 || toks[k].is_open) hit = static_cast<int>(k);
+        }
+    }
+    if (hit < 0) return false;
+    const auto& src = toks[static_cast<size_t>(hit)];
+    int depth = 0;
+    int match = -1;
+    if (src.is_open) {
+        for (size_t k = static_cast<size_t>(hit) + 1u; k < toks.size(); ++k) {
+            if (toks[k].family != src.family) continue;
+            if (toks[k].is_open) ++depth;
+            else if (depth == 0) { match = static_cast<int>(k); break; }
+            else --depth;
+        }
+    } else {
+        for (int k = hit - 1; k >= 0; --k) {
+            const auto& tk = toks[static_cast<size_t>(k)];
+            if (tk.family != src.family) continue;
+            if (!tk.is_open) ++depth;
+            else if (depth == 0) { match = k; break; }
+            else --depth;
+        }
+    }
+    if (match < 0) return false;
+    a0 = src.start;
+    a1 = src.end;
+    b0 = toks[static_cast<size_t>(match)].start;
+    b1 = toks[static_cast<size_t>(match)].end;
+    return true;
+}
+
+} // namespace
 
 void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* canvas,
                        const ResolvedEditorTheme& theme,
@@ -16,6 +94,9 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
     if (!inactive && !extra_spans.empty()) span.insert(span.end(), extra_spans.begin(), extra_spans.end());
     const bool need_search = !text_sv.empty() && !editor.search_query.empty();
     const bool need_sel = !text_sv.empty() && (sel_lo_c < sel_hi_c);
+    const bool check_brackets = !inactive && !text_sv.empty() && kind == Declaration::None &&
+                                sel_lo_c == sel_hi_c && editor.input.widget != 0 &&
+                                row == editor.row && col == editor.column;
     const bool need_range_sel = !text_sv.empty() && editor.row < 0 && !editor.editing_param &&
                                 row == editor.range_sel_row && col == editor.range_sel_col &&
                                 editor.range_sel_byte_len > 0 &&
@@ -23,7 +104,7 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
                                   editor.range_sel_byte_start == editor.search_cur_byte_start &&
                                   editor.range_sel_byte_len == editor.search_cur_byte_len &&
                                   !editor.search_query.empty());
-    const bool need_shaping = need_search || need_sel || need_range_sel || (!inactive && !span.empty());
+    const bool need_shaping = need_search || need_sel || need_range_sel || check_brackets || (!inactive && !span.empty());
     std::vector<size_t> breaks;
     std::vector<float> x;
     bool shaped = false;
@@ -31,6 +112,29 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
         shaped = measure_grapheme_xs(self, text_sv, breaks, x);
     }
     alg_canvas_push_clip_rect(canvas, &clip);
+    if (check_brackets && shaped && breaks.size() >= 2) {
+        const size_t ci = std::min<size_t>(static_cast<size_t>(std::max(0, sel_lo_c)), breaks.size() - 1);
+        size_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+        if (find_matching_bracket_bytes(text_sv, breaks[ci], a0, a1, b0, b1)) {
+            const alg_color br_fill = theme.dark ? alg_color{96, 165, 250, 56} : alg_color{37, 99, 235, 38};
+            const alg_color br_stroke = theme.dark ? alg_color{122, 186, 255, 170} : alg_color{37, 99, 235, 130};
+            const auto draw_pair_box = [&](size_t bs, size_t be) {
+                const size_t lo_i = static_cast<size_t>(std::lower_bound(breaks.begin(), breaks.end(), bs) - breaks.begin());
+                const size_t hi_i = static_cast<size_t>(std::lower_bound(breaks.begin(), breaks.end(), be) - breaks.begin());
+                if (lo_i < x.size() && hi_i < x.size() && hi_i > lo_i) {
+                    const float bx0 = std::max(clip.x, std::floor(clip.x + x[lo_i] - scroll_x));
+                    const float bx1 = std::min(clip.x + clip.w, std::ceil(clip.x + x[hi_i] - scroll_x));
+                    if (bx1 > bx0) {
+                        const alg_rect hr{bx0, clip.y + 1.0f, bx1 - bx0, std::max(2.0f, clip.h - 2.0f)};
+                        alg_canvas_fill_round_rect(canvas, &hr, 2.0f, br_fill);
+                        alg_canvas_stroke_round_rect(canvas, &hr, 2.0f, br_stroke, 1.0f);
+                    }
+                }
+            };
+            draw_pair_box(a0, a1);
+            draw_pair_box(b0, b1);
+        }
+    }
     if (need_search && shaped && breaks.size() >= 2) {
         const alg_color match_fill = theme.dark ? alg_color{210, 148, 42, 76} : alg_color{245, 198, 70, 108};
         const alg_color cur_fill = theme.dark ? alg_color{240, 164, 46, 152} : alg_color{255, 174, 48, 178};

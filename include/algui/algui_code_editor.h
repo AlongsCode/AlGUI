@@ -215,7 +215,8 @@ ALG_API void ALG_CALL algui_code_editor_scroll_to_row(alg_widget editor, int32_t
 enum {
     ALGUI_CODE_HAS_SELECTION = 1,
     ALGUI_CODE_CAN_UNDO = 2,
-    ALGUI_CODE_CAN_REDO = 4
+    ALGUI_CODE_CAN_REDO = 4,
+    ALGUI_CODE_IN_AUTO_CLOSE_TAIL = 8
 };
 ALG_API int32_t ALG_CALL algui_code_editor_edit_state(alg_widget editor);
 ALG_API int32_t ALG_CALL algui_code_editor_undo(alg_widget editor);

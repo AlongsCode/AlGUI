@@ -1294,7 +1294,7 @@ int32_t input_drag(alg_widget input, int32_t phase, float x, float y, int32_t sh
     if (phase == 4) {
         // 内联编辑框双击：先给宿主 cell_activate_cb(trigger=1) 接管机会，接管则关闭内联编辑并吞掉双击。
         dismiss_hover(owner, *code);
-        code->pending_auto_paren_close = false;
+        code->pending_auto_close_tail.clear();
         const int edit_row = code->row;
         const int edit_col = code->column;
         if (code->cell_activate_cb && edit_row >= 0 && edit_col >= 0 &&
@@ -1314,7 +1314,7 @@ int32_t input_drag(alg_widget input, int32_t phase, float x, float y, int32_t sh
     }
     if (phase == 0) {
         dismiss_hover(owner, *code);
-        code->pending_auto_paren_close = false;
+        code->pending_auto_close_tail.clear();
         if (ctrl && !shift && code->ctrl_click_cb) {
             algui_code_hover_info hi{};
             if (code_editor_hit_test_local(owner, *code, body, local_x, local_y, hi) &&
@@ -1440,9 +1440,30 @@ int32_t input_key(alg_widget, int32_t key, int32_t key_code, int32_t shift, int3
     if (!code->source_mode || ctrl || alt) return 0;
     if ((key == ALG_KEY_LEFT || key == ALG_KEY_RIGHT) && !shift) {
         code->goal_x = -1.0f;
-        code->pending_auto_paren_close = false;
         int32_t s = 0, e = 0;
         algui_edit_box_selection(code->input.widget, &s, &e);
+        if (key == ALG_KEY_RIGHT && s == e && !code->pending_auto_close_tail.empty()) {
+            const char* raw = alg_widget_get_text(code->input.widget);
+            const std::string_view cur = raw ? std::string_view(raw) : std::string_view{};
+            const auto b = edit_offsets(cur);
+            const size_t idx_c = std::min<size_t>(static_cast<size_t>(std::max(0, s)), b.size() - 1);
+            const size_t caret = b[idx_c];
+            const std::string_view tail = cur.substr(caret);
+            bool stepped_close = false;
+            if (tail == code->pending_auto_close_tail && idx_c + 1 < b.size()) {
+                const size_t step_len = b[idx_c + 1] - caret;
+                const std::string_view ch = tail.substr(0, step_len);
+                if (ch == "\"" || ch == "”" || ch == ")" || ch == "]" || ch == "}" ||
+                    ch == "）" || ch == "】" || ch == "］" || ch == "｝") {
+                    code->pending_auto_close_tail.erase(0, step_len);
+                    stepped_close = true;
+                }
+            }
+            if (!stepped_close) code->pending_auto_close_tail.clear();
+        } else {
+            code->pending_auto_close_tail.clear();
+        }
+        alg_widget_invalidate(owner);
         const int32_t len = algui_edit_box_length(code->input.widget);
         if (s == e && key == ALG_KEY_LEFT && s == 0) {
             const int cur_row = code->row;
@@ -1566,7 +1587,7 @@ int32_t input_key(alg_widget, int32_t key, int32_t key_code, int32_t shift, int3
     }
     if (key == ALG_KEY_HOME || key == ALG_KEY_END) {
         code->goal_x = -1.0f;
-        code->pending_auto_paren_close = false;
+        code->pending_auto_close_tail.clear();
     }
     return 0;
 }
@@ -2303,6 +2324,8 @@ int32_t ALG_CALL algui_code_editor_select_cell_range(
     const auto* cell = cell_at(*editor, row, col);
     if (!cell) return 0;
 
+    const bool had_auto_tail = (!editor->editing_param && editor->row == row && editor->column == col &&
+                                !editor->pending_auto_close_tail.empty());
     if (editor->row >= 0 || editor->editing_param) finish(widget, *editor, true, false);
     scroll_row_into_view(widget, *editor, row);
 
@@ -2360,6 +2383,19 @@ int32_t ALG_CALL algui_code_editor_select_cell_range(
         const alg_rect fresh_rect = cell_rect(*editor, body, row, col);
         if (begin(widget, *editor, fresh_rect, row, col, sub_x1)) {
             algui_edit_box_set_selection(editor->input.widget, lo_cp, hi_cp);
+            if (had_auto_tail) {
+                const char* cur_txt = alg_widget_get_text(editor->input.widget);
+                const std::string_view cur_sv = cur_txt ? cur_txt : "";
+                if (be < cur_sv.size()) {
+                    const std::string_view tail_after = cur_sv.substr(be);
+                    size_t dlen = 0;
+                    if (is_auto_close_delim_suffix(tail_after) &&
+                        (is_auto_close_delim_prefix(tail_after, dlen) ||
+                         tail_after.starts_with(",") || tail_after.starts_with("，"))) {
+                        editor->pending_auto_close_tail.assign(tail_after.data(), tail_after.size());
+                    }
+                }
+            }
             notify_caret_change(widget, *editor);
         }
     } else {
@@ -2450,11 +2486,16 @@ int32_t ALG_CALL algui_code_editor_set_active_text_ex(alg_widget widget, const c
     const size_t new_len = std::strlen(text_utf8);
     if (caret_byte < 0) {
         algui_edit_box_set_caret(editor->input.widget, algui_edit_box_length(editor->input.widget));
-        editor->pending_auto_paren_close = false;
+        editor->pending_auto_close_tail.clear();
     } else {
-        set_edit_caret_byte(editor->input.widget, static_cast<size_t>(caret_byte));
-        editor->pending_auto_paren_close =
-            (static_cast<size_t>(caret_byte) + 1u == new_len && text_utf8[caret_byte] == ')');
+        const size_t pos = std::min<size_t>(static_cast<size_t>(caret_byte), new_len);
+        set_edit_caret_byte(editor->input.widget, pos);
+        const std::string_view full_sv(text_utf8, new_len);
+        if (is_auto_close_tail_at(full_sv, pos)) {
+            editor->pending_auto_close_tail.assign(text_utf8 + pos, new_len - pos);
+        } else {
+            editor->pending_auto_close_tail.clear();
+        }
     }
     alg_widget_set_focus(editor->input.widget);
     alg_widget_invalidate(widget);
@@ -2552,6 +2593,16 @@ int32_t ALG_CALL algui_code_editor_edit_state(alg_widget widget) {
     int32_t start = 0, end = 0;
     if (input) algui_edit_box_selection(input, &start, &end);
     int32_t flags = (start != end || has_row_selection(*editor)) ? ALGUI_CODE_HAS_SELECTION : 0;
+    if (input && start == end && !editor->pending_auto_close_tail.empty()) {
+        const char* raw = alg_widget_get_text(input);
+        const std::string_view cur = raw ? std::string_view(raw) : std::string_view{};
+        const auto b = edit_offsets(cur);
+        const size_t idx_c = std::min<size_t>(static_cast<size_t>(std::max(0, start)), b.size() - 1);
+        const size_t caret = b[idx_c];
+        if (caret > 0 && caret < cur.size() && cur.substr(caret) == editor->pending_auto_close_tail) {
+            flags |= ALGUI_CODE_IN_AUTO_CLOSE_TAIL;
+        }
+    }
     if (!editor->readonly) {
         if ((input && algui_edit_box_can_undo(input)) || (editor->source_mode && !editor->history.undo.empty()))
             flags |= ALGUI_CODE_CAN_UNDO;

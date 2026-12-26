@@ -284,7 +284,7 @@ struct CodeEditor : SourceDocument {
     float hover_active_y = -1.0f;
     uint8_t suppress_ctrl_char = 0;
     bool suppress_next_space = false;
-    bool pending_auto_paren_close = false;
+    std::string pending_auto_close_tail;
     int active_flag_sub = 0;
     bool self_focused = false;
     bool flag_caret_on = true;
@@ -622,6 +622,33 @@ bool commit_rewritten_statement(alg_widget self, CodeEditor& editor, int row,
 alg_rect clip_input_rect_x(const CodeEditor& editor, const alg_rect& body, const alg_rect& target);
 void sync_live_edit_layout(alg_widget self, CodeEditor& editor, bool keep_caret = false);
 void sync_param_draft_preview(alg_widget self, CodeEditor& editor, std::string_view draft, bool relayout_and_draft);
+inline bool is_auto_close_delim_prefix(std::string_view sv, size_t& out_len) noexcept {
+    if (sv.empty()) return false;
+    if (sv[0] == ')' || sv[0] == ']') { out_len = 1; return true; }
+    if (sv.starts_with("）") || sv.starts_with("】") || sv.starts_with("］")) { out_len = 3; return true; }
+    return false;
+}
+
+inline bool is_auto_close_delim_suffix(std::string_view sv) noexcept {
+    return sv.ends_with(")") || sv.ends_with("]") ||
+           sv.ends_with("）") || sv.ends_with("】") || sv.ends_with("］");
+}
+
+inline bool is_auto_close_tail_at(std::string_view full, size_t caret_pos) noexcept {
+    if (caret_pos == 0 || caret_pos >= full.size()) return false;
+    const std::string_view tail = full.substr(caret_pos);
+    if (!is_auto_close_delim_suffix(tail)) return false;
+    size_t dlen = 0;
+    const bool tail_starts_delim = is_auto_close_delim_prefix(tail, dlen);
+    const bool tail_starts_comma = tail.starts_with(",") || tail.starts_with("，");
+    if (!tail_starts_delim && !tail_starts_comma) return false;
+    if (tail_starts_delim && dlen == tail.size()) return true;
+    std::string_view left = full.substr(0, caret_pos);
+    while (!left.empty() && (left.back() == ' ' || left.back() == '\t')) left.remove_suffix(1);
+    return left.ends_with("(") || left.ends_with("[") || left.ends_with(",") ||
+           left.ends_with("（") || left.ends_with("【") || left.ends_with("［") || left.ends_with("，");
+}
+
 void place_caret_in_empty_parens(CodeEditor& editor);
 int find_enclosing_sub_row(const CodeEditor& editor, int cur_row);
 int find_decl_cluster_end(const CodeEditor& editor, int row, Declaration kind);

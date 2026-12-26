@@ -589,6 +589,38 @@ std::string format_easy_statement(std::string_view raw) {
             i = j;
             continue;
         }
+        // 复合赋值与自增/自减多字符运算符（必须在单字符运算符之前识别，避免被拆成 ＋ ＝ / ＋ ＋）
+        auto match_prefix_op = [&](std::initializer_list<std::string_view> lits, const char* canonical, bool is_inc_dec) -> bool {
+            for (std::string_view lit : lits) {
+                if (rem.starts_with(lit)) {
+                    if (is_inc_dec) {
+                        if (prev == PrevTok::Ident || prev == PrevTok::Value) {
+                            strip_trailing_space();
+                            out += canonical;
+                            prev = PrevTok::Value;
+                        } else {
+                            if (prev == PrevTok::UnaryKw) ensure_space();
+                            out += canonical;
+                            prev = PrevTok::Op;
+                        }
+                    } else {
+                        emit_binary_op(canonical);
+                    }
+                    i = start + lit.size();
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (match_prefix_op({"+=", "＋＝", "+＝", "＋="}, "+=", false)) continue;
+        if (match_prefix_op({"-=", "－＝", "-＝", "－="}, "-=", false)) continue;
+        if (match_prefix_op({"*=", "×＝", "＊＝", "*＝", "×=", "＊="}, "*=", false)) continue;
+        if (match_prefix_op({"/=", "÷＝", "／＝", "/＝", "÷=", "／="}, "/=", false)) continue;
+        if (match_prefix_op({"\\=", "＼＝", "\\＝", "＼="}, "\\=", false)) continue;
+        if (match_prefix_op({"%=", "％＝", "%＝", "％="}, "%=", false)) continue;
+        if (match_prefix_op({"++", "＋＋", "+＋", "＋+"}, "++", true)) continue;
+        if (match_prefix_op({"--", "－－", "-－", "－-"}, "--", true)) continue;
+
         // 多字符运算符
         if (rem.starts_with("==")) { emit_binary_op("＝"); i = start + 2; continue; }
         if (rem.starts_with("<>") || rem.starts_with("!=")) { emit_binary_op("≠"); i = start + 2; continue; }
@@ -689,20 +721,27 @@ std::string format_easy_statement(std::string_view raw) {
             i = next;
             continue;
         }
-        // 数字字面量（支持十六进制 0x.. 与小数点，不吞随后的汉字如 0且）
+        // 数字字面量（支持十六进制 0x..、二进制 0b..、下划线分隔符与小数点，不吞随后的汉字如 0且）
         if (cp >= '0' && cp <= '9') {
             size_t j = next;
             if (cp == '0' && j < trimmed.size() && (trimmed[j] == 'x' || trimmed[j] == 'X')) {
                 ++j;
                 while (j < trimmed.size()) {
                     const char h = trimmed[j];
-                    if ((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')) ++j;
+                    if ((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F') || h == '_') ++j;
+                    else break;
+                }
+            } else if (cp == '0' && j < trimmed.size() && (trimmed[j] == 'b' || trimmed[j] == 'B')) {
+                ++j;
+                while (j < trimmed.size()) {
+                    const char bch = trimmed[j];
+                    if (bch == '0' || bch == '1' || bch == '_') ++j;
                     else break;
                 }
             } else {
                 while (j < trimmed.size()) {
                     const char c2 = trimmed[j];
-                    if ((c2 >= '0' && c2 <= '9') ||
+                    if ((c2 >= '0' && c2 <= '9') || c2 == '_' ||
                         (c2 == '.' && j + 1 < trimmed.size() && trimmed[j + 1] >= '0' && trimmed[j + 1] <= '9')) {
                         ++j;
                     } else {

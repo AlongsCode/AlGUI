@@ -744,11 +744,11 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
     const bool directive = it->prefix.ends_with('.');
     const std::string_view tail_sv = caret < draft.size()
         ? std::string_view(draft).substr(caret) : std::string_view{};
-    // 自动补全流控括号后，若光标紧靠右括号，回车进入块体。其他位置按回车则拆行。
-    const bool auto_paren_commit = editor.pending_auto_paren_close && !before &&
-        !tail_sv.empty() && (tail_sv == ")" || tail_sv == "）" ||
-                             tail_sv == "]" || tail_sv == "】" || tail_sv == "］");
-    editor.pending_auto_paren_close = false;
+    // 自动补全括号/参数槽模板后，若光标仍紧贴该自动补全尾缀（如 `)` 或 `, 0, , )`），回车直接提交整行；
+    // 光标一旦被手动移开或处于其他行中位置，回车仍执行常规拆行。
+    const bool auto_paren_commit = !editor.pending_auto_close_tail.empty() && !before &&
+        !tail_sv.empty() && tail_sv == editor.pending_auto_close_tail;
+    editor.pending_auto_close_tail.clear();
     const bool at_end = (caret >= draft.size()) || auto_paren_commit;
     const bool mid_split = !before && !at_end;
     std::string left_part;
