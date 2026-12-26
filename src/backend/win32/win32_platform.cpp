@@ -680,10 +680,74 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 post(cb, ev);
                 return 0;
             }
-            case WM_MOUSELEAVE:
+            case WM_MOUSELEAVE: {
+                if (frameless && chrome_it != g_chrome.end() && chrome_it->second.has_band) {
+                    POINT spt{};
+                    if (::GetCursorPos(&spt) && ::WindowFromPoint(spt) == hwnd) {
+                        POINT cpt = spt;
+                        ::ScreenToClient(hwnd, &cpt);
+                        const float scale = hwnd_dpi_scale(hwnd);
+                        const float lx = static_cast<float>(cpt.x) / scale;
+                        const float ly = static_cast<float>(cpt.y) / scale;
+                        if (contains(chrome_it->second.drag_band, lx, ly)) {
+                            ev.kind = EventKind::PointerMove;
+                            ev.x = lx;
+                            ev.y = ly;
+                            fill_mods(ev);
+                            post(cb, ev);
+                            return 0;
+                        }
+                    }
+                }
                 ev.kind = EventKind::PointerLeave;
                 post(cb, ev);
                 return 0;
+            }
+            case WM_NCMOUSEMOVE: {
+                if (frameless) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+                    tme.hwndTrack = hwnd;
+                    ::TrackMouseEvent(&tme);
+                    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                    ::ScreenToClient(hwnd, &pt);
+                    const float scale = hwnd_dpi_scale(hwnd);
+                    ev.kind = EventKind::PointerMove;
+                    ev.x = static_cast<float>(pt.x) / scale;
+                    ev.y = static_cast<float>(pt.y) / scale;
+                    fill_mods(ev);
+                    post(cb, ev);
+                }
+                break;
+            }
+            case WM_NCMOUSELEAVE: {
+                if (frameless) {
+                    POINT spt{};
+                    bool still_inside = false;
+                    if (::GetCursorPos(&spt) && ::WindowFromPoint(spt) == hwnd) {
+                        POINT cpt = spt;
+                        ::ScreenToClient(hwnd, &cpt);
+                        RECT cr{};
+                        if (::GetClientRect(hwnd, &cr) && ::PtInRect(&cr, cpt)) {
+                            still_inside = true;
+                        }
+                    }
+                    if (!still_inside) {
+                        ev.kind = EventKind::PointerLeave;
+                        post(cb, ev);
+                    }
+                }
+                break;
+            }
+            case WM_NCLBUTTONDOWN:
+            case WM_NCRBUTTONDOWN: {
+                if (frameless) {
+                    ev.kind = EventKind::PointerLeave;
+                    post(cb, ev);
+                }
+                break;
+            }
             case WM_XBUTTONDOWN:
                 if (GET_XBUTTON_WPARAM(wparam) == XBUTTON1) {
                     const float scale = hwnd_dpi_scale(hwnd);

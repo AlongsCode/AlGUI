@@ -68,6 +68,8 @@ ResolvedEditorTheme resolve_editor_theme(alg_widget self, const CodeEditor& edit
     t.comment = color(ALGUI_CODE_COMMENT_COLOR, {71, 109, 67, 255});
     t.constant = color(ALGUI_CODE_CONSTANT_COLOR,
                        t.dark ? alg_color{197, 134, 192, 255} : alg_color{136, 23, 152, 255});
+    t.macro = color(ALGUI_CODE_MACRO_COLOR,
+                    t.dark ? alg_color{210, 140, 232, 255} : alg_color{136, 23, 152, 255});
     t.local_var = color(ALGUI_CODE_VARIABLE_COLOR, {180, 85, 0, 255});
     t.param_var = color(ALGUI_CODE_PARAMETER_COLOR, t.local_var);
     t.member_var = color(ALGUI_CODE_MEMBER_COLOR, t.local_var);
@@ -295,10 +297,123 @@ bool match_scope_sep(std::string_view text, size_t pos, size_t& after_sep) noexc
     return true;
 }
 
+bool is_cond_macro_cp(uint32_t cp) noexcept {
+    if (!is_easy_ident_cp(cp)) return false;
+    // 条件编译表达式中 “且”、“或”、“非” 是独立逻辑运算符，不并入宏名。
+    return cp != 0x4e14u && cp != 0x6216u && cp != 0x975eu;
+}
+
 } // namespace
+
+std::string fold_ascii_lower(std::string_view text) {
+    std::string out(text);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+bool is_condition_attr_value_cell(const CodeEditor& editor, int row, Declaration kind, int col) {
+    if (kind == Declaration::None || row < 0 || static_cast<size_t>(row) >= editor.rows.size()) return false;
+    const Declaration host_k = (static_cast<size_t>(row) < editor.declarations.size())
+        ? editor.declarations[static_cast<size_t>(row)].host_kind : Declaration::None;
+    const Declaration eff_kind = decl_effective_kind(kind, host_k);
+    const int attr_nc = decl_attr_name_cell(eff_kind);
+    const int attr_vc = decl_attr_value_cell(eff_kind);
+    if (attr_nc < 0 || col != attr_vc) return false;
+    const auto* name_cell = cell_at(editor, row, attr_nc);
+    if (!name_cell) return false;
+    std::string_view an = trim_source(name_cell->text);
+    if (an.starts_with('@')) an.remove_prefix(1);
+    else if (an.starts_with("\xef\xbc\xa0")) an.remove_prefix(3); // 全角 ＠
+    return an == "启用条件" || fold_ascii_lower(an) == "cfg";
+}
+
+std::vector<Span> syntax_condition_expr(const ResolvedEditorTheme& theme, const CodeEditor& editor,
+                                        std::string_view text, bool for_decl) {
+    std::vector<Span> result;
+    size_t depth = 0;
+    const auto bracket_color_at = [&](size_t d) -> alg_color {
+        if (editor.palette.custom_bracket_palette && !editor.palette.bracket_colors.empty()) {
+            return editor.palette.bracket_colors[d % editor.palette.bracket_colors.size()];
+        }
+        return theme.dark ? kBracketColorsDark[d % std::size(kBracketColorsDark)]
+                          : kBracketColors[d % std::size(kBracketColors)];
+    };
+    constexpr alg_color kClassicNavy{0, 0, 128, 255};
+    const alg_color kw_ink = theme.classic_easy_light ? kClassicNavy
+                                                      : (for_decl ? theme.decl_keyword : theme.keyword);
+    const alg_color cmt_ink = for_decl ? theme.decl_comment : theme.comment;
+    for (size_t i = 0; i < text.size();) {
+        const size_t start = i;
+        const uint32_t cp = decode_codepoint(text, i);
+        i = next_codepoint(text, i);
+        if (cp == ' ' || cp == '\t' || cp == 0x3000) continue;
+        if (is_comment_start(text, start, cp)) {
+            result.push_back({start, text.size(), cmt_ink});
+            break;
+        }
+        const bool opening = cp == '(' || cp == 0xff08;
+        const bool closing = cp == ')' || cp == 0xff09;
+        if (opening || closing) {
+            if (closing && depth > 0) --depth;
+            result.push_back({start, i, bracket_color_at(depth)});
+            if (opening) ++depth;
+        } else if (cp == 0x4e14u || cp == 0x6216u || cp == 0x975eu) {
+            result.push_back({start, i, kw_ink});
+        } else if (is_cond_macro_cp(cp)) {
+            while (i < text.size() && is_cond_macro_cp(decode_codepoint(text, i))) {
+                i = next_codepoint(text, i);
+            }
+            const std::string_view word = text.substr(start, i - start);
+            if (word == "真" || word == "假") {
+                result.push_back({start, i, kw_ink});
+            } else if (!editor.defined_macros.empty() &&
+                       editor.defined_macros.count(fold_ascii_lower(word))) {
+                result.push_back({start, i, theme.macro});
+            }
+        } else if (theme.classic_easy_light &&
+                   (cp == '=' || cp == '!' || cp == '<' || cp == '>' ||
+                    cp == 0xff1d || cp == 0x2260)) {
+            result.push_back({start, i, kClassicNavy});
+        }
+    }
+    return result;
+}
 
 std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& editor,
                          int row, std::string_view text) {
+    // 条件编译指令行：条件判断 / 条件判断开始 (...) 内按条件宏表达式高亮，避免误染成变量或数字。
+    {
+        size_t lead = 0;
+        while (lead < text.size() && (text[lead] == ' ' || text[lead] == '\t')) ++lead;
+        const std::string_view rest = text.substr(lead);
+        size_t cond_kw_len = 0;
+        if (rest.starts_with("条件判断开始")) cond_kw_len = std::string_view("条件判断开始").size();
+        else if (rest.starts_with("条件判断")) cond_kw_len = std::string_view("条件判断").size();
+        if (cond_kw_len > 0) {
+            const size_t after_kw = lead + cond_kw_len;
+            size_t after_sp = after_kw;
+            while (after_sp < text.size()) {
+                if (text[after_sp] == ' ' || text[after_sp] == '\t') ++after_sp;
+                else if (text.substr(after_sp).starts_with("　")) after_sp += 3;
+                else break;
+            }
+            if (after_sp < text.size() &&
+                (text[after_sp] == '(' || text.substr(after_sp).starts_with("（"))) {
+                std::vector<Span> out;
+                out.push_back({lead, after_kw, theme.keyword});
+                auto tail = syntax_condition_expr(theme, editor, text.substr(after_sp), false);
+                out.reserve(out.size() + tail.size());
+                for (auto& sp : tail) {
+                    sp.first += after_sp;
+                    sp.last += after_sp;
+                    out.push_back(sp);
+                }
+                return out;
+            }
+        }
+    }
     std::vector<Span> result;
     size_t depth = 0;
     bool after_dot = false;

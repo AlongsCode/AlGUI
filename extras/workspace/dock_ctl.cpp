@@ -68,6 +68,11 @@ struct Placement {
     bool outer = false;
     float fraction = 0.5f;
     size_t index = 0;
+    // 外层停靠组分割快照：即使同组全部页签都离开树，也能准确还原到原停靠边与比例
+    int fallback_side = ALGUI_DOCK_CENTER;
+    bool fallback_outer = false;
+    float fallback_fraction = 0.5f;
+    std::vector<alg_widget> fallback_siblings;
 };
 
 struct ParkedPane {
@@ -79,6 +84,7 @@ struct EdgeTab {
     alg_widget body;
     int side;
     float extent;
+    uint32_t group_id = 0; // 非零表示由同一多页签停靠组一起收起，点图钉时整组一起钉回
     alg_rect badge{};
 };
 
@@ -125,6 +131,7 @@ struct LiquidSnapAnim {
 
 struct Dock {
     std::vector<EdgeTab> edge_tabs;
+    uint32_t next_edge_group_id = 1;
     alg_widget flyout =  0;
     alg_widget flyout_surface =  0;
     alg_widget hover_badge =  0;
@@ -2355,6 +2362,22 @@ Node* surviving_sibling(Node& tree, const std::vector<alg_widget>& panes) {
     return first && second ? &tree : (first ? first : second);
 }
 
+Node* first_non_toolbar_leaf(Node& node) {
+    if (node.children.empty()) {
+        return strip_height(node) > 0.f ? nullptr : &node;
+    }
+    if (Node* a = first_non_toolbar_leaf(node.children[0])) return a;
+    return first_non_toolbar_leaf(node.children[1]);
+}
+
+Node* workspace_root_below_toolbars(Node& root) {
+    Node* cur = &root;
+    while (!cur->children.empty() && !cur->horizontal && strip_height(cur->children.front()) > 0.f) {
+        cur = &cur->children.back();
+    }
+    return cur;
+}
+
 Placement placement_of(Node& tree, Node& node, Node* parent, alg_widget body) {
     Placement result;
     for (size_t i = 0; i < node.tabs.size(); ++i) {
@@ -2364,37 +2387,78 @@ Placement placement_of(Node& tree, Node& node, Node* parent, alg_widget body) {
             if (!result.anchor) result.anchor = node.tabs[i].body;
         }
     }
-    if (!result.anchor && parent) {
+    if (parent) {
         const bool first = &node == &parent->children.front();
         auto& sibling = parent->children[first ? 1 : 0];
-        result.anchor = first_selected(sibling);
-        collect_panes(sibling, result.siblings);
-        result.outer = parent == &tree;
-        result.fraction = parent->fraction;
-        result.side = parent->horizontal ? (first ? ALGUI_DOCK_LEFT : ALGUI_DOCK_RIGHT)
-                                         : (first ? ALGUI_DOCK_TOP : ALGUI_DOCK_BOTTOM);
+        const int split_side = parent->horizontal ? (first ? ALGUI_DOCK_LEFT : ALGUI_DOCK_RIGHT)
+                                                  : (first ? ALGUI_DOCK_TOP : ALGUI_DOCK_BOTTOM);
+        const bool split_outer = (parent == &tree);
+        const float split_fraction = parent->fraction;
+        std::vector<alg_widget> split_siblings;
+        collect_panes(sibling, split_siblings);
+
+        result.fallback_side = split_side;
+        result.fallback_outer = split_outer;
+        result.fallback_fraction = split_fraction;
+        result.fallback_siblings = split_siblings;
+
+        if (!result.anchor) {
+            result.anchor = first_selected(sibling);
+            result.siblings = std::move(split_siblings);
+            result.outer = split_outer;
+            result.fraction = split_fraction;
+            result.side = split_side;
+        }
     }
     return result;
 }
 
-void restore_slot(Node& tree, Tab pane, const Placement& placement) {
+void restore_slot(Node& tree, Tab pane, const Placement& placement, int edge_side_hint = ALGUI_DOCK_CENTER) {
     Node* slot = nullptr;
     int side = placement.side;
+    bool outer = placement.outer;
+    float fraction = placement.fraction;
+    const std::vector<alg_widget>* sibs = &placement.siblings;
+    const bool is_toolbar_pane = toolbar_height(pane.body) > 0.f;
+
     if (side == ALGUI_DOCK_CENTER) {
         for (auto peer : placement.siblings)
             if ((slot = group(tree, peer))) break;
-    } else if (!placement.outer) {
-        slot = surviving_sibling(tree, placement.siblings);
+        if (!slot) {
+            if (placement.fallback_side != ALGUI_DOCK_CENTER) {
+                side = placement.fallback_side;
+                outer = placement.fallback_outer;
+                fraction = placement.fallback_fraction;
+                sibs = &placement.fallback_siblings;
+            } else if (edge_side_hint != ALGUI_DOCK_CENTER) {
+                side = edge_side_hint;
+                outer = false;
+                fraction = (edge_side_hint == ALGUI_DOCK_LEFT || edge_side_hint == ALGUI_DOCK_TOP) ? 0.25f : 0.75f;
+                sibs = nullptr;
+            }
+        }
     }
-    if (!slot || placement.outer) slot = &tree;
+    if (side != ALGUI_DOCK_CENTER && !outer && sibs && !sibs->empty()) {
+        slot = surviving_sibling(tree, *sibs);
+    }
+    if (!slot || outer) {
+        slot = (!is_toolbar_pane && side != ALGUI_DOCK_CENTER)
+            ? workspace_root_below_toolbars(tree)
+            : &tree;
+    }
     if (slot->children.empty() && slot->tabs.empty()) side = ALGUI_DOCK_CENTER;
     if (side == ALGUI_DOCK_CENTER) {
-        while (!slot->children.empty()) slot = &slot->children.front();
+        if (!is_toolbar_pane) {
+            if (Node* safe = first_non_toolbar_leaf(*slot)) slot = safe;
+            else while (!slot->children.empty()) slot = &slot->children.front();
+        } else {
+            while (!slot->children.empty()) slot = &slot->children.front();
+        }
         slot->tabs.insert(slot->tabs.begin() + std::min(placement.index, slot->tabs.size()), pane);
         slot->selected = pane.body;
     } else {
         insert(*slot, pane, side);
-        slot->fraction = placement.fraction;
+        slot->fraction = std::clamp(fraction, 0.02f, 0.98f);
     }
 }
 
@@ -2409,6 +2473,28 @@ bool park_docked(alg_widget host, Dock& d, alg_widget body) {
     remember_focus(d.tree, focused);
     ParkedPane pane{};
     pane.placement = placement_of(d.tree, *node, parent, body);
+    // 若这是停靠组的最后一个页签，同步更新之前从同组先离开的已停放页签，使双方反序还原也能重新合并回同一组
+    if (node->tabs.size() == 1u) {
+        std::vector<alg_widget> former_peers;
+        size_t max_peer_index = 0;
+        for (auto& existing : d.parked) {
+            if (existing.placement.side != ALGUI_DOCK_CENTER) continue;
+            const auto& esibs = existing.placement.siblings;
+            if (std::find(esibs.begin(), esibs.end(), body) == esibs.end()) continue;
+            existing.placement.fallback_side = pane.placement.fallback_side;
+            existing.placement.fallback_outer = pane.placement.fallback_outer;
+            existing.placement.fallback_fraction = pane.placement.fallback_fraction;
+            existing.placement.fallback_siblings = pane.placement.fallback_siblings;
+            former_peers.push_back(existing.tab.body);
+            max_peer_index = std::max(max_peer_index, existing.placement.index);
+        }
+        if (!former_peers.empty()) {
+            pane.placement.side = ALGUI_DOCK_CENTER;
+            pane.placement.siblings = std::move(former_peers);
+            pane.placement.anchor = pane.placement.siblings.front();
+            pane.placement.index = max_peer_index + 1u;
+        }
+    }
     auto anchor = pane.placement.anchor;
     d.parked.reserve(d.parked.size() + 1);
     extract(d.tree, body, pane.tab);
@@ -2424,12 +2510,12 @@ bool park_docked(alg_widget host, Dock& d, alg_widget body) {
     return true;
 }
 
-bool restore_parked(alg_widget host, Dock& d, alg_widget body) {
+bool restore_parked(alg_widget host, Dock& d, alg_widget body, int edge_side_hint = ALGUI_DOCK_CENTER) {
     const auto it = std::find_if(d.parked.begin(), d.parked.end(),
         [body](const ParkedPane& entry) { return entry.tab.body == body; });
     if (it == d.parked.end()) return false;
     remember_focus(d.tree, alg_window_focused_widget(alg_widget_window(host)));
-    restore_slot(d.tree, it->tab, it->placement);
+    restore_slot(d.tree, it->tab, it->placement, edge_side_hint);
     d.parked.erase(it);
     select_tab(host, d, body);
     return true;
@@ -2733,17 +2819,51 @@ void collapse_flyout(alg_widget host, Dock& d) {
     alg_widget_invalidate(host);
 }
 
-int handle_auto_visibility(alg_widget host, Dock& d, alg_widget body, bool visible) {
+int handle_auto_visibility(alg_widget host, Dock& d, alg_widget body, bool visible, bool pin_group = false) {
     const auto it = std::find_if(d.edge_tabs.begin(), d.edge_tabs.end(),
         [body](const EdgeTab& tab) { return tab.body == body; });
     if (it == d.edge_tabs.end()) return -1;
-    if (body == d.flyout) collapse_flyout(host, d);
-    if (body == d.hover_badge) d.hover_badge = 0;
-    d.edge_tabs.erase(it);
+    const uint32_t gid = it->group_id;
+
+    struct RestoreItem {
+        alg_widget body = 0;
+        int side = ALGUI_DOCK_CENTER;
+        size_t order = 0;
+    };
+    std::vector<RestoreItem> targets;
+    if (visible && pin_group && gid != 0u) {
+        for (const auto& tab : d.edge_tabs) {
+            if (tab.group_id != gid) continue;
+            size_t idx = targets.size();
+            for (const auto& p : d.parked) {
+                if (p.tab.body == tab.body) { idx = p.placement.index; break; }
+            }
+            targets.push_back({tab.body, tab.side, idx});
+        }
+    } else {
+        targets.push_back({it->body, it->side, 0});
+    }
+
+    auto in_targets = [&](alg_widget w) {
+        return std::any_of(targets.begin(), targets.end(),
+                           [w](const RestoreItem& r) { return r.body == w; });
+    };
+    if (d.flyout && in_targets(d.flyout)) collapse_flyout(host, d);
+    if (d.hover_badge && in_targets(d.hover_badge)) d.hover_badge = 0;
+    std::erase_if(d.edge_tabs, [&](const EdgeTab& tab) { return in_targets(tab.body); });
+
     if (visible) {
-        const bool ok = restore_parked(host, d, body);
-        if (ok) trigger_pin_anim(host, d, body, /*to_pinned=*/true);
-        return ok ? 1 : 0;
+        std::stable_sort(targets.begin(), targets.end(),
+                         [](const RestoreItem& a, const RestoreItem& b) { return a.order < b.order; });
+        bool restored_any = false;
+        for (const auto& r : targets) {
+            if (restore_parked(host, d, r.body, r.side)) restored_any = true;
+        }
+        if (restored_any) {
+            if (group(d.tree, body)) select_tab(host, d, body);
+            trigger_pin_anim(host, d, body, /*to_pinned=*/true);
+        }
+        return restored_any ? 1 : 0;
     }
     arrange(host, d);
     alg_widget_invalidate(host);
@@ -2751,6 +2871,7 @@ int handle_auto_visibility(alg_widget host, Dock& d, alg_widget body, bool visib
 }
 
 bool unpin(alg_widget host, Dock& d, Node& node) {
+    if (node.tabs.empty()) return false;
     Node* parent = nullptr;
     group(d.tree, node.selected, &parent);
     int side = ALGUI_DOCK_LEFT;
@@ -2760,11 +2881,51 @@ bool unpin(alg_widget host, Dock& d, Node& node) {
                                   : (first ? ALGUI_DOCK_TOP : ALGUI_DOCK_BOTTOM);
     }
     const float extent = side == ALGUI_DOCK_LEFT || side == ALGUI_DOCK_RIGHT ? node.rect.w : node.rect.h;
-    auto body = node.selected;
+    const alg_widget active_body = node.selected;
+    const alg_widget fallback_anchor =
+        parent ? first_selected(parent->children[&parent->children.front() == &node ? 1 : 0]) : 0;
     collapse_flyout(host, d);
-    if (!park_docked(host, d, body)) return false;
-    d.edge_tabs.push_back({body, side, extent});
-    trigger_pin_anim(host, d, body, /*to_pinned=*/false);
+
+    // VS 风格整组自动隐藏：一次收起该停靠组下的全部页签，并在摘除前完整快照同组兄弟与外层分割方位
+    std::vector<alg_widget> bodies;
+    bodies.reserve(node.tabs.size());
+    std::vector<Placement> placements;
+    placements.reserve(node.tabs.size());
+    for (const auto& t : node.tabs) {
+        bodies.push_back(t.body);
+        placements.push_back(placement_of(d.tree, node, parent, t.body));
+    }
+
+    auto focused = alg_window_focused_widget(alg_widget_window(host));
+    bool needs_focus = false;
+    for (alg_widget b : bodies) {
+        if (inside_pane(b, focused)) { needs_focus = true; break; }
+    }
+    remember_focus(d.tree, focused);
+
+    const uint32_t gid = (bodies.size() > 1u) ? d.next_edge_group_id++ : 0u;
+    if (d.next_edge_group_id == 0u) d.next_edge_group_id = 1u;
+
+    d.parked.reserve(d.parked.size() + bodies.size());
+    d.edge_tabs.reserve(d.edge_tabs.size() + bodies.size());
+    bool parked_any = false;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        ParkedPane pane{};
+        pane.placement = std::move(placements[i]);
+        if (!extract(d.tree, bodies[i], pane.tab)) continue;
+        d.parked.push_back(std::move(pane));
+        d.edge_tabs.push_back({bodies[i], side, extent, gid, {}});
+        alg_widget_set_visible(bodies[i], 0);
+        parked_any = true;
+    }
+    if (!parked_any) return false;
+
+    if (needs_focus) {
+        Node* successor = fallback_anchor ? group(d.tree, fallback_anchor) : nullptr;
+        if (successor) select_tab(host, d, successor->selected);
+        else alg_widget_set_focus(host);
+    }
+    if (active_body) trigger_pin_anim(host, d, active_body, /*to_pinned=*/false);
     arrange(host, d);
     alg_widget_invalidate(host);
     return true;
@@ -2997,7 +3158,7 @@ int32_t ALG_CALL flyout_proc(alg_widget self, int32_t event, const alg_widget_ev
         const float wy = surf.y + info->y;
         d->pressed_caption = 0;
         if (contains(caption_button(box, d->pressed_pin), wx, wy))
-            return handle_auto_visibility(host, *d, d->flyout, d->pressed_pin);
+            return handle_auto_visibility(host, *d, d->flyout, d->pressed_pin, /*pin_group=*/d->pressed_pin);
         return 1;
     }
     return 0;
@@ -3649,6 +3810,17 @@ yyjson_mut_val* dock_write_placement(yyjson_mut_doc* doc, const Dock& main, cons
         if (!key.empty()) yyjson_mut_arr_add_strcpy(doc, siblings, key.c_str());
     }
     yyjson_mut_obj_add_val(doc, obj, "siblings", siblings);
+    if (p.fallback_side != ALGUI_DOCK_CENTER) {
+        yyjson_mut_obj_add_int(doc, obj, "fallbackSide", p.fallback_side);
+        yyjson_mut_obj_add_bool(doc, obj, "fallbackOuter", p.fallback_outer);
+        yyjson_mut_obj_add_real(doc, obj, "fallbackFraction", p.fallback_fraction);
+        yyjson_mut_val* fsibs = yyjson_mut_arr(doc);
+        for (alg_widget peer : p.fallback_siblings) {
+            const std::string key = dock_pane_ref(main, peer);
+            if (!key.empty()) yyjson_mut_arr_add_strcpy(doc, fsibs, key.c_str());
+        }
+        yyjson_mut_obj_add_val(doc, obj, "fallbackSiblings", fsibs);
+    }
     return obj;
 }
 
@@ -3689,6 +3861,7 @@ const char* ALG_CALL algui_dock_export_layout(alg_widget host) {
         yyjson_mut_obj_add_strcpy(doc, item, "key", key.c_str());
         yyjson_mut_obj_add_int(doc, item, "side", tab.side);
         yyjson_mut_obj_add_real(doc, item, "extent", tab.extent);
+        if (tab.group_id != 0u) yyjson_mut_obj_add_uint(doc, item, "group", tab.group_id);
         yyjson_mut_arr_add_val(edge, item);
     }
     yyjson_mut_obj_add_val(doc, root, "edgeTabs", edge);
@@ -3808,6 +3981,19 @@ int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_ut
             }
         }
         if (!p.anchor && !p.siblings.empty()) p.anchor = p.siblings.front();
+        if (yyjson_val* v = yyjson_obj_get(pv, "fallbackSide"); yyjson_is_num(v))
+            p.fallback_side = std::clamp(static_cast<int>(yyjson_get_num(v)), 0, 4);
+        if (yyjson_val* v = yyjson_obj_get(pv, "fallbackOuter"); yyjson_is_bool(v))
+            p.fallback_outer = yyjson_get_bool(v);
+        if (yyjson_val* v = yyjson_obj_get(pv, "fallbackFraction"); yyjson_is_num(v))
+            p.fallback_fraction = std::clamp(static_cast<float>(yyjson_get_num(v)), 0.02f, 0.98f);
+        if (yyjson_val* fsibs = yyjson_obj_get(pv, "fallbackSiblings"); yyjson_is_arr(fsibs)) {
+            size_t idx = 0, max = 0;
+            yyjson_val* sv = nullptr;
+            yyjson_arr_foreach(fsibs, idx, max, sv) {
+                if (alg_widget peer = resolve_val(sv)) p.fallback_siblings.push_back(peer);
+            }
+        }
         return p;
     };
 
@@ -3818,7 +4004,7 @@ int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_ut
     }
 
     struct ParkedSpec { alg_widget body; Placement placement; };
-    struct EdgeSpec { alg_widget body; int side; float extent; };
+    struct EdgeSpec { alg_widget body; int side; float extent; uint32_t group_id = 0; };
     struct FloatSpec { float x = 0, y = 0, w = 320, h = 240; bool compact = false; Node tree; Placement ret; };
     std::vector<ParkedSpec> parked_specs;
     std::vector<EdgeSpec> edge_specs;
@@ -3842,11 +4028,13 @@ int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_ut
             if (!yyjson_is_obj(ev)) continue;
             alg_widget body = resolve_val(yyjson_obj_get(ev, "key"));
             if (!body) continue;
-            EdgeSpec es{body, ALGUI_DOCK_LEFT, 280.0f};
+            EdgeSpec es{body, ALGUI_DOCK_LEFT, 280.0f, 0u};
             if (yyjson_val* v = yyjson_obj_get(ev, "side"); yyjson_is_num(v))
                 es.side = std::clamp(static_cast<int>(yyjson_get_num(v)), 1, 4);
             if (yyjson_val* v = yyjson_obj_get(ev, "extent"); yyjson_is_num(v))
                 es.extent = std::clamp(static_cast<float>(yyjson_get_num(v)), 80.0f, 4096.0f);
+            if (yyjson_val* v = yyjson_obj_get(ev, "group"); yyjson_is_num(v))
+                es.group_id = static_cast<uint32_t>(std::max(0.0, yyjson_get_num(v)));
             edge_specs.push_back(es);
         }
     }
@@ -3896,8 +4084,11 @@ int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_ut
     d->edge_tabs.clear();
 
     auto append_missing = [&](const Node& n) {
-        Node* leaf = &d->tree;
-        while (!leaf->children.empty()) leaf = &leaf->children.front();
+        Node* leaf = first_non_toolbar_leaf(d->tree);
+        if (!leaf) {
+            leaf = &d->tree;
+            while (!leaf->children.empty()) leaf = &leaf->children.front();
+        }
         Node copy = n;
         dock_for_each_tab(copy, [&](Tab& tab) {
             if (!used[tab.body]) return;
@@ -3916,9 +4107,13 @@ int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_ut
         d->parked.push_back({Tab{ps.body, 0}, ps.placement});
         alg_widget_set_visible(ps.body, 0);
     }
+    uint32_t max_edge_gid = 0u;
     for (const auto& es : edge_specs) {
-        d->edge_tabs.push_back({es.body, es.side, es.extent});
+        d->edge_tabs.push_back({es.body, es.side, es.extent, es.group_id, {}});
+        if (es.group_id > max_edge_gid) max_edge_gid = es.group_id;
     }
+    d->next_edge_group_id = max_edge_gid + 1u;
+    if (d->next_edge_group_id == 0u) d->next_edge_group_id = 1u;
     for (alg_widget body : d->pane_order) {
         if (!used[body]) {
             used[body] = true;

@@ -350,6 +350,229 @@ bool replace_row_selection_with_text(alg_widget self, CodeEditor& editor, const 
                                 false, true, anchor_idx, delta);
 }
 
+namespace {
+
+std::string rewrite_switch_head_keyword(const std::string& line,
+                                        std::string_view from_kw,
+                                        std::string_view to_kw) {
+    const size_t nb = line.find_first_not_of(" \t");
+    if (nb == std::string::npos || line[nb] != '.') return line;
+    const size_t kw_pos = nb + 1u;
+    if (line.compare(kw_pos, from_kw.size(), from_kw) != 0) return line;
+    std::string out = line;
+    out.replace(kw_pos, from_kw.size(), to_kw);
+    return out;
+}
+
+bool extract_switch_merge_branches(const CodeEditor& editor,
+                                   const std::vector<std::string>& pasted,
+                                   const SourceBlock*& out_rule,
+                                   std::vector<std::string>& out_branches) {
+    out_rule = nullptr;
+    out_branches.clear();
+    size_t first = pasted.size(), last = pasted.size();
+    for (size_t i = 0; i < pasted.size(); ++i) {
+        if (!trim_source(pasted[i]).empty()) {
+            if (first == pasted.size()) first = i;
+            last = i;
+        }
+    }
+    if (first == pasted.size()) return false;
+    const std::string_view head_trim = trim_source(pasted[first]);
+    if (!head_trim.starts_with('.')) return false;
+    SourceRole first_role = SourceRole::Plain;
+    const SourceBlock* rule = source_marker(editor, head_trim.substr(1), first_role);
+    if (!rule || flow_kind_for_block(*rule) != FlowKind::Switch || rule->branch.empty()) {
+        return false;
+    }
+
+    auto ensure_trailing_body = [&](std::vector<std::string>& lines) {
+        for (size_t i = lines.size(); i > 0; --i) {
+            const std::string_view t = trim_source(lines[i - 1u]);
+            if (t.empty()) continue;
+            if (t.starts_with('.')) {
+                SourceRole r = SourceRole::Plain;
+                if (source_marker(editor, t.substr(1), r) == rule && r == SourceRole::Branch) {
+                    lines.emplace_back("    ");
+                }
+            }
+            break;
+        }
+    };
+
+    if (first_role == SourceRole::Branch) {
+        int depth = 0;
+        for (size_t i = first; i <= last; ++i) {
+            const std::string_view t = trim_source(pasted[i]);
+            if (!t.starts_with('.')) continue;
+            SourceRole r = SourceRole::Plain;
+            if (source_marker(editor, t.substr(1), r)) {
+                if (r == SourceRole::Start) ++depth;
+                else if (r == SourceRole::End) {
+                    --depth;
+                    if (depth < 0) return false;
+                } else if (r == SourceRole::Fallback && depth == 0) {
+                    return false;
+                }
+            }
+        }
+        if (depth != 0) return false;
+        out_branches.assign(pasted.begin() + static_cast<ptrdiff_t>(first),
+                            pasted.begin() + static_cast<ptrdiff_t>(last + 1u));
+        ensure_trailing_body(out_branches);
+        out_rule = rule;
+        return !out_branches.empty();
+    }
+
+    if (first_role == SourceRole::Start) {
+        int depth = 1;
+        size_t fb_at = std::string::npos;
+        for (size_t i = first + 1u; i <= last; ++i) {
+            const std::string_view t = trim_source(pasted[i]);
+            if (!t.starts_with('.')) continue;
+            SourceRole r = SourceRole::Plain;
+            const SourceBlock* mr = source_marker(editor, t.substr(1), r);
+            if (!mr) continue;
+            if (r == SourceRole::Start) {
+                ++depth;
+            } else if (r == SourceRole::Fallback && depth == 1 && mr == rule && fb_at == std::string::npos) {
+                fb_at = i;
+            } else if (r == SourceRole::End) {
+                --depth;
+                if (depth < 0) return false;
+                if (depth == 0) {
+                    if (i != last || mr != rule) return false;
+                }
+            }
+        }
+        if (depth != 0) return false;
+        if (fb_at != std::string::npos) {
+            for (size_t k = fb_at + 1u; k < last; ++k) {
+                if (!trim_source(pasted[k]).empty()) return false;
+            }
+        }
+        const size_t body_end = (fb_at != std::string::npos) ? fb_at : last;
+        out_branches.push_back(rewrite_switch_head_keyword(pasted[first], rule->start, rule->branch));
+        for (size_t i = first + 1u; i < body_end; ++i) {
+            out_branches.push_back(pasted[i]);
+        }
+        ensure_trailing_body(out_branches);
+        out_rule = rule;
+        return !out_branches.empty();
+    }
+    return false;
+}
+
+bool try_paste_switch_merge(alg_widget self, CodeEditor& editor, int row, size_t idx,
+                            std::string_view before_txt, std::string_view after_txt,
+                            const std::vector<std::string>& pasted_lines,
+                            const std::string& source, size_t ls, size_t lc, size_t le,
+                            const std::string& eol) {
+    const SourceBlock* merge_rule = nullptr;
+    std::vector<std::string> merge_branches;
+    if (!extract_switch_merge_branches(editor, pasted_lines, merge_rule, merge_branches)) {
+        return false;
+    }
+
+    const bool is_directive = editor.source_lines[idx].prefix.ends_with('.');
+    auto format_branch_block = [&](const std::string& switch_indent, const std::string& body_indent) {
+        std::string block;
+        for (const auto& ln : merge_branches) {
+            if (trim_source(ln).empty()) block += body_indent;
+            else block += switch_indent + ln;
+            block += eol;
+        }
+        return block;
+    };
+
+    // 情况 1（afterElse）：粘贴到默认分支首行（row == enclosing->otherwise）时，合并插入到 .默认 之前
+    if (!is_directive && before_txt.empty() && after_txt.empty()) {
+        const Flow* enclosing = nullptr;
+        for (const auto& flow : editor.flows) {
+            if (flow.first < row && row <= flow.last && (!enclosing || flow.depth > enclosing->depth)) {
+                enclosing = &flow;
+            }
+        }
+        if (enclosing && enclosing->kind == FlowKind::Switch && enclosing->otherwise == row &&
+            find_source_block_at_row(editor, enclosing->first) == merge_rule) {
+            size_t open_idx = 0, fb_idx = 0, close_idx = 0;
+            if (!locate_flow_source_span(editor, *enclosing, open_idx, fb_idx, close_idx)) return false;
+            if (fb_idx == std::string::npos || fb_idx >= idx || idx >= close_idx) return false;
+            size_t fs = 0, fc = 0, fe = 0;
+            if (!line_byte_bounds(source, editor.source_bom, fb_idx, fs, fc, fe)) return false;
+
+            std::string switch_indent = editor.source_lines[open_idx].prefix;
+            if (switch_indent.ends_with('.')) switch_indent.pop_back();
+            const std::string body_indent =
+                (editor.source_lines[idx].prefix.starts_with(switch_indent) &&
+                 editor.source_lines[idx].prefix.size() > switch_indent.size())
+                    ? editor.source_lines[idx].prefix
+                    : child_indent(editor.source_lines, open_idx, switch_indent);
+
+            bool has_more_default_rows = false;
+            for (size_t k = idx + 1u; k < close_idx && k < editor.source_lines.size(); ++k) {
+                if (editor.source_lines[k].row >= 0) {
+                    has_more_default_rows = true;
+                    break;
+                }
+            }
+            std::string next_src = source;
+            if (has_more_default_rows) next_src.erase(ls, le - ls);
+            else next_src.replace(ls, lc - ls, body_indent);
+            next_src.insert(fs, format_branch_block(switch_indent, body_indent));
+
+            SourceDocument probe;
+            int32_t perr = 0;
+            if (!parse_code_source(next_src, probe, perr, editor.source_blocks)) return false;
+            int target_row = row;
+            if (fb_idx < probe.source_lines.size() && probe.source_lines[fb_idx].row >= 0) {
+                target_row = probe.source_lines[fb_idx].row;
+            }
+            const int delta = static_cast<int>(probe.source_lines.size()) -
+                              static_cast<int>(editor.source_lines.size());
+            return apply_rebuilt_source(self, editor, next_src, target_row, 0, 0,
+                                        false, false, fb_idx, delta);
+        }
+    }
+
+    // 情况 2（oldJudge）：非编辑态粘贴到已有 .判断开始 / .判断 分支头时，合并为前置同级分支
+    if (is_directive && editor.row != row) {
+        const auto& sl = editor.source_lines[idx];
+        const std::string_view dir_word = !sl.source_directive_word.empty()
+            ? std::string_view(sl.source_directive_word)
+            : (!sl.fields.empty() ? std::string_view(sl.fields.front()) : std::string_view{});
+        SourceRole target_role = SourceRole::Plain;
+        const SourceBlock* target_rule = source_marker(editor, dir_word, target_role);
+        if (target_rule == merge_rule &&
+            (target_role == SourceRole::Start || target_role == SourceRole::Branch)) {
+            std::string switch_indent = sl.prefix;
+            if (switch_indent.ends_with('.')) switch_indent.pop_back();
+            const std::string body_indent = child_indent(editor.source_lines, idx, switch_indent);
+            std::string next_src = source;
+            if (target_role == SourceRole::Start) {
+                merge_branches[0] = rewrite_switch_head_keyword(
+                    merge_branches[0], merge_rule->branch, merge_rule->start);
+                const std::string old_head = next_src.substr(ls, lc - ls);
+                const std::string demoted = rewrite_switch_head_keyword(
+                    old_head, merge_rule->start, merge_rule->branch);
+                next_src.replace(ls, lc - ls, demoted);
+            }
+            next_src.insert(ls, format_branch_block(switch_indent, body_indent));
+
+            SourceDocument probe;
+            int32_t perr = 0;
+            if (!parse_code_source(next_src, probe, perr, editor.source_blocks)) return false;
+            const int delta = static_cast<int>(probe.source_lines.size()) -
+                              static_cast<int>(editor.source_lines.size());
+            return apply_rebuilt_source(self, editor, next_src, row, 0, 0,
+                                        false, false, idx, delta);
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_view clip_utf8) {
     if (!editor.source_mode || clip_utf8.empty()) return false;
 
@@ -494,6 +717,11 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
     size_t ls = 0, lc = 0, le = 0;
     if (!line_byte_bounds(source, editor.source_bom, idx, ls, lc, le)) return false;
     const std::string eol = detect_source_eol(source);
+    if (!pasted_has_decl &&
+        try_paste_switch_merge(self, editor, row, idx, before_txt, after_txt,
+                               pasted_lines, source, ls, lc, le, eol)) {
+        return true;
+    }
     std::string indent = editor.source_lines[idx].prefix;
     if (indent.ends_with('.')) indent.pop_back();
     const std::string use_indent = pasted_has_decl ? std::string{} : indent;

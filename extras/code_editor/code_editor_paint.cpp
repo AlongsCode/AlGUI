@@ -90,7 +90,10 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
     if (clip.w <= 0.0f || clip.h <= 0.0f) return;
     const bool inactive = (row >= 0 && static_cast<size_t>(row) < editor.row_flags.size() &&
         (editor.row_flags[static_cast<size_t>(row)] & ALGUI_CODE_ROW_INACTIVE));
-    auto span = (!inactive && kind == Declaration::None) ? syntax(theme, editor, row, text_sv) : std::vector<Span>{};
+    const bool cond_attr = !inactive && is_condition_attr_value_cell(editor, row, kind, col);
+    auto span = (!inactive && kind == Declaration::None) ? syntax(theme, editor, row, text_sv)
+              : cond_attr ? syntax_condition_expr(theme, editor, text_sv, true)
+                          : std::vector<Span>{};
     if (!inactive && !extra_spans.empty()) span.insert(span.end(), extra_spans.begin(), extra_spans.end());
     const bool need_search = !text_sv.empty() && !editor.search_query.empty();
     const bool need_sel = !text_sv.empty() && (sel_lo_c < sel_hi_c);
@@ -227,7 +230,7 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
         } else if (col == attr_nc) {
             ink = theme.decl_constant;
         } else if (col == attr_vc) {
-            ink = literal_value_color(theme, text_sv, true);
+            ink = cond_attr ? theme.text_ink : literal_value_color(theme, text_sv, true);
         } else if (kind != Declaration::Attribute) {
             if (col == 0) ink = variable_color(theme, kind, true);
             if (col == 0 && (kind == Declaration::Constant || kind == Declaration::Resource)) {

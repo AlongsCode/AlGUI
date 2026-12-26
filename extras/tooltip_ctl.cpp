@@ -21,8 +21,8 @@ namespace {
 namespace {
 
 constexpr uint32_t kTooltipMagic = 0x54544950u;   // 'TTIP'
-constexpr int32_t  kTooltipHostCap = 128;
-constexpr int32_t  kTooltipTextCap = 256;
+constexpr int32_t  kTooltipHostCap = 192;
+constexpr int32_t  kTooltipTextCap = 512;
 constexpr int32_t  kTooltipLineCap = 16;          // 折行后的行数上限（超出截断，POD 定长）
 constexpr int32_t  kTooltipWinCap = 8;
 constexpr int32_t  kTooltipPollMs = 60;           // 轮询周期（人对 60ms 无感，远小于 500ms 延时）
@@ -34,8 +34,36 @@ struct TooltipHost {
     alg_rect    anchor;
 };
 
-alg_rect tooltip_host_rect(const TooltipHost& h) {
-    return h.has_anchor ? h.anchor : alg_widget_get_bounds(h.target);
+/// 标题栏居中徽章（带背景色的 ALG_TITLE_LABEL）实际绘制区域小于整段空标题槽，
+/// 命中与气泡锚点对齐到徽章本身，避免悬停空白拖拽区误弹提示。
+bool tooltip_caption_badge_rect(alg_window win, alg_widget target, alg_rect* out_badge) {
+    if (win == 0 || target == 0 || out_badge == nullptr) return false;
+    if (alg_window_title_part(win, ALG_TITLE_LABEL) != target) return false;
+    const alg_color bg = alg_widget_style_color(target, ALG_STYLE_BACKGROUND,
+                                                alg_color{0, 0, 0, 0}, ALG_STYLE_ANY_STATE);
+    if (bg.a == 0) return false;
+    const char* text = alg_widget_get_text(target);
+    if (text == nullptr || text[0] == '\0') return false;
+    const alg_rect b = alg_widget_get_bounds(target);
+    const float px = std::max(0.0f, alg_widget_style_number(target, ALG_STYLE_PADDING_X, 8.0f,
+                                                            ALG_STYLE_ANY_STATE));
+    const float py = std::max(0.0f, alg_widget_style_number(target, ALG_STYLE_PADDING_Y, 4.0f,
+                                                            ALG_STYLE_ANY_STATE));
+    const alg_size measured = alg_window_measure_text(win, target, text, 32768.0f);
+    const float width = std::min(b.w, std::ceil(measured.w) + 2.0f * px);
+    if (width < 2.0f * px + 8.0f || b.h <= 2.0f * py) return false;
+    const alg_widget parent = alg_widget_parent(target);
+    const float parent_w = parent != 0 ? alg_widget_get_bounds(parent).w : (b.x + b.w);
+    const float x = std::clamp(std::floor((parent_w - width) * 0.5f), b.x, b.x + b.w - width);
+    *out_badge = alg_rect{x, b.y + py, width, b.h - 2.0f * py};
+    return true;
+}
+
+alg_rect tooltip_host_rect(alg_window win, const TooltipHost& h) {
+    if (h.has_anchor) return h.anchor;
+    alg_rect badge{};
+    if (tooltip_caption_badge_rect(win, h.target, &badge)) return badge;
+    return alg_widget_get_bounds(h.target);
 }
 
 /// 宿主自身及其所有祖先都必须可见，隐藏 Dock 页里的控件不应再触发提示。
@@ -97,7 +125,7 @@ struct TooltipState {
 
 struct TooltipStyleSnapshot {        // 重建时保住调用方设过的这一组属性
     alg_color bg, fg, border;
-    float radius, pad_x, pad_y, off_x, off_y, initial_ms, autopop_ms, reshow_ms;
+    float radius, pad_x, pad_y, off_x, off_y, initial_ms, autopop_ms, reshow_ms, max_w;
 };
 
 TooltipService* tooltip_state_of(alg_widget w) {
@@ -151,6 +179,8 @@ void tooltip_capture_style(alg_widget w, TooltipStyleSnapshot& out) {
                                              ALG_STYLE_ANY_STATE);
     out.reshow_ms = alg_widget_style_number(w, ALGUI_STYLE_TOOLTIP_RESHOW_MS, 100.0f,
                                             ALG_STYLE_ANY_STATE);
+    out.max_w = alg_widget_style_number(w, ALGUI_STYLE_TOOLTIP_MAX_W, 320.0f,
+                                        ALG_STYLE_ANY_STATE);
 }
 
 void tooltip_apply_style(alg_widget w, const TooltipStyleSnapshot& st) {
@@ -167,6 +197,8 @@ void tooltip_apply_style(alg_widget w, const TooltipStyleSnapshot& st) {
     alg_widget_set_style_number(w, ALGUI_STYLE_TOOLTIP_AUTOPOP_MS, st.autopop_ms,
                                 ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(w, ALGUI_STYLE_TOOLTIP_RESHOW_MS, st.reshow_ms,
+                                ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(w, ALGUI_STYLE_TOOLTIP_MAX_W, st.max_w,
                                 ALG_STYLE_ANY_STATE);
 }
 
@@ -260,7 +292,7 @@ void tooltip_wrap(alg_widget w, const char* text, float max_w, TooltipService& s
 /// 几何只算一处：折行 ⇒ 提示的宽高 ⇒ 相对宿主的位置（超窗口就翻到上方/左侧）
 void tooltip_layout(alg_widget w, alg_widget target, TooltipService& s, alg_rect* out_rect) {
     const TooltipHost* entry = tooltip_find_host(s, target);
-    const alg_rect host = (entry != nullptr) ? tooltip_host_rect(*entry)
+    const alg_rect host = (entry != nullptr) ? tooltip_host_rect(s.win, *entry)
                                              : alg_widget_get_bounds(target);
     const float pad_x = alg_widget_style_number(w, ALGUI_STYLE_TOOLTIP_PAD_X, 8.0f,
                                                 ALG_STYLE_ANY_STATE);
@@ -282,8 +314,11 @@ void tooltip_layout(alg_widget w, alg_widget target, TooltipService& s, alg_rect
     }
     const bool in_caption = client.h > 0.0f && host.y + host.h <= client.y + 0.5f;
     const float gap_y = in_caption ? std::min(off_y, 4.0f) : off_y;
-    float x = host.x + off_x;
+    const bool center_under_host =
+        in_caption && target == alg_window_title_part(s.win, ALG_TITLE_LABEL);
+    float x = center_under_host ? (host.x + (host.w - tip_w) * 0.5f) : (host.x + off_x);
     float y = host.y + host.h + gap_y;              // 默认显示在宿主下方
+    if (in_caption && y < client.y + 4.0f) y = client.y + 4.0f;
     // 靠近窗口边界时切换提示框的展开方向。
     if (client.h > 0.0f && y + tip_h > client.y + client.h) {
         y = host.y - gap_y - tip_h;                 // 翻到上方
@@ -359,7 +394,7 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
                 const bool has_ptr = alg_window_pointer_pos(s->win, &px, &py) == 1;
                 const TooltipHost* shown_entry = tooltip_find_host(*s, s->shown_target);
                 const alg_rect host = (shown_entry != nullptr)
-                                          ? tooltip_host_rect(*shown_entry)
+                                          ? tooltip_host_rect(s->win, *shown_entry)
                                           : alg_widget_get_bounds(s->shown_target);
                 const bool inside = has_ptr && px >= host.x && px <= host.x + host.w &&
                                     py >= host.y && py <= host.y + host.h;
@@ -394,7 +429,7 @@ int32_t ALG_CALL tooltip_proc(alg_widget self, int32_t event, const alg_widget_e
                 if (h.target == 0 || h.text[0] == '\0') continue;
                 if (!tooltip_target_visible(h.target)) continue;
                 if (tooltip_target_suppressed(s->win, h.target)) continue;
-                const alg_rect b = tooltip_host_rect(h);
+                const alg_rect b = tooltip_host_rect(s->win, h);
                 if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
                     hit = &h;
                     break;

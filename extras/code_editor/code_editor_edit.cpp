@@ -1234,26 +1234,51 @@ bool backspace_source_cell(alg_widget self, CodeEditor& editor) {
         return apply_rebuilt_source(self, editor, next_src, target_row, 0, prev_is_decl ? 0 : -1, false, true, idx, -1);
     }
 
-    // 2d) 非空语句行行首按退格
-    if (idx > 0 && is_plain_statement_line(editor, idx - 1)) {
+    // 2d) 非空语句行行首按退格（对齐原版 JoinStatementRow：支持同缩进普通行与直接相邻的流控指令行合并）
+    if (idx > 0 && editor.source_lines[idx - 1].row >= 0) {
         const int prev_row = editor.source_lines[idx - 1].row;
-        if (editor.indents[static_cast<size_t>(prev_row)] == editor.indents[static_cast<size_t>(row)]) {
+        const bool prev_is_plain = is_plain_statement_line(editor, idx - 1) &&
+            editor.indents[static_cast<size_t>(prev_row)] == editor.indents[static_cast<size_t>(row)];
+        const bool prev_is_flow_dir =
+            editor.source_lines[idx - 1].prefix.ends_with('.') &&
+            static_cast<size_t>(prev_row) < editor.declarations.size() &&
+            editor.declarations[static_cast<size_t>(prev_row)].kind == Declaration::None;
+        if (prev_is_plain || prev_is_flow_dir) {
             size_t ps = 0, pc = 0, pe = 0;
             if (line_byte_bounds(source, editor.source_bom, idx - 1, ps, pc, pe)) {
                 const std::string prev_text = editor.rows[static_cast<size_t>(prev_row)][0].text;
-                if (trim_source(prev_text).empty()) {
+                if (prev_is_plain && trim_source(prev_text).empty()) {
                     std::string next_src = source;
                     next_src.erase(ps, pe - ps);
                     return apply_rebuilt_source(self, editor, next_src, prev_row, 0, 0, false, true, idx - 1, -1);
-                } else {
-                    const std::string merged = prev_text + draft;
-                    const std::string new_prev_line = editor.source_lines[idx - 1].prefix + merged;
-                    const std::string eol = (le > lc) ? source.substr(lc, le - lc) : std::string{};
-                    std::string next_src = source;
-                    next_src.replace(ps, le - ps, new_prev_line + eol);
-                    return apply_rebuilt_source(self, editor, next_src, prev_row, 0,
-                                                static_cast<int32_t>(prev_text.size()), false, true, idx, -1);
                 }
+                const std::string prev_eol = (pe > pc) ? source.substr(pc, pe - pc) : std::string{};
+                const std::string cur_eol = (le > lc) ? source.substr(lc, le - lc) : prev_eol;
+                const std::string merged_raw_prev = prev_is_flow_dir
+                    ? (source.substr(ps, pc - ps) + draft)
+                    : (editor.source_lines[idx - 1].prefix + prev_text + draft);
+
+                std::string next_src_erase = source;
+                next_src_erase.replace(ps, le - ps, merged_raw_prev + cur_eol);
+                if (prev_is_flow_dir) {
+                    SourceDocument probe;
+                    int32_t probe_err = 0;
+                    const bool erase_ok = parse_code_source(next_src_erase, probe, probe_err, editor.source_blocks);
+                    const bool need_blank_body = !erase_ok ||
+                        (probe.rows.size() >= editor.rows.size() &&
+                         row < static_cast<int>(probe.rows.size()) &&
+                         !probe.rows[static_cast<size_t>(row)].empty() &&
+                         !probe.rows[static_cast<size_t>(row)][0].editable);
+                    if (need_blank_body) {
+                        std::string next_src_keep = source;
+                        next_src_keep.replace(ps, le - ps,
+                                              merged_raw_prev + prev_eol + editor.source_lines[idx].prefix + cur_eol);
+                        return apply_rebuilt_source(self, editor, next_src_keep, prev_row, 0,
+                                                    static_cast<int32_t>(prev_text.size()), false, true, idx, 0);
+                    }
+                }
+                return apply_rebuilt_source(self, editor, next_src_erase, prev_row, 0,
+                                            static_cast<int32_t>(prev_text.size()), false, true, idx, -1);
             }
         }
     }
@@ -1275,8 +1300,8 @@ bool delete_source_cell(alg_widget self, CodeEditor& editor) {
     if (idx == std::string::npos) return false;
     const char* raw = alg_widget_get_text(editor.input.widget);
     const std::string draft = raw ? raw : "";
-    if (editor.source_lines[idx].prefix.ends_with('.')) {
-        if (!trim_source(draft).empty()) return false;
+    const bool is_directive = editor.source_lines[idx].prefix.ends_with('.');
+    if (is_directive && trim_source(draft).empty()) {
         editor.row = editor.column = -1;
         alg_widget_set_visible(editor.input.widget, 0);
         return delete_or_replace_flow_directive_row(self, editor, row, {}, true, true);
@@ -1285,7 +1310,7 @@ bool delete_source_cell(alg_widget self, CodeEditor& editor) {
     size_t ls = 0, lc = 0, le = 0;
     if (!line_byte_bounds(source, editor.source_bom, idx, ls, lc, le)) return false;
 
-    if (trim_source(draft).empty()) {
+    if (!is_directive && trim_source(draft).empty()) {
         std::string next_src = source;
         next_src.erase(ls, le - ls);
         SourceDocument probe;
@@ -1303,16 +1328,37 @@ bool delete_source_cell(alg_widget self, CodeEditor& editor) {
 
     if (idx + 1 < editor.source_lines.size() && is_plain_statement_line(editor, idx + 1)) {
         const int next_row = editor.source_lines[idx + 1].row;
-        if (editor.indents[static_cast<size_t>(next_row)] == editor.indents[static_cast<size_t>(row)]) {
+        const bool same_indent = editor.indents[static_cast<size_t>(next_row)] == editor.indents[static_cast<size_t>(row)];
+        if (same_indent || is_directive) {
             size_t ns = 0, nc = 0, ne = 0;
             if (line_byte_bounds(source, editor.source_bom, idx + 1, ns, nc, ne)) {
                 const std::string next_text = editor.rows[static_cast<size_t>(next_row)][0].text;
-                const std::string merged = draft + next_text;
-                const std::string new_line = editor.source_lines[idx].prefix + merged;
-                const std::string eol = (ne > nc) ? source.substr(nc, ne - nc) : std::string{};
-                std::string next_src = source;
-                next_src.replace(ls, ne - ls, new_line + eol);
-                return apply_rebuilt_source(self, editor, next_src, row, 0,
+                const std::string cur_eol = (le > lc) ? source.substr(lc, le - lc) : std::string{};
+                const std::string next_eol = (ne > nc) ? source.substr(nc, ne - nc) : cur_eol;
+                const std::string new_line = is_directive
+                    ? (source.substr(ls, lc - ls) + next_text)
+                    : (editor.source_lines[idx].prefix + draft + next_text);
+                std::string next_src_erase = source;
+                next_src_erase.replace(ls, ne - ls, new_line + next_eol);
+                if (is_directive) {
+                    SourceDocument probe;
+                    int32_t probe_err = 0;
+                    const bool erase_ok = parse_code_source(next_src_erase, probe, probe_err, editor.source_blocks);
+                    const bool need_blank_body = !erase_ok ||
+                        (probe.rows.size() >= editor.rows.size() &&
+                         next_row < static_cast<int>(probe.rows.size()) &&
+                         !probe.rows[static_cast<size_t>(next_row)].empty() &&
+                         !probe.rows[static_cast<size_t>(next_row)][0].editable);
+                    if (need_blank_body) {
+                        if (trim_source(next_text).empty()) return true;
+                        std::string next_src_keep = source;
+                        next_src_keep.replace(ls, ne - ls,
+                                              new_line + cur_eol + editor.source_lines[idx + 1].prefix + next_eol);
+                        return apply_rebuilt_source(self, editor, next_src_keep, row, 0,
+                                                    static_cast<int32_t>(draft.size()), false, true, idx + 1, 0);
+                    }
+                }
+                return apply_rebuilt_source(self, editor, next_src_erase, row, 0,
                                             static_cast<int32_t>(draft.size()), false, true, idx + 1, -1);
             }
         }

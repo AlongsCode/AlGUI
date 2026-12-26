@@ -19,6 +19,7 @@ extern "C" {
 #define ALGUI_CODE_MEMBER_COLOR "code-member-color"
 #define ALGUI_CODE_PARAMETER_COLOR "code-parameter-color"
 #define ALGUI_CODE_INACTIVE_COLOR "code-inactive-color"
+#define ALGUI_CODE_MACRO_COLOR "code-macro-color"
 /* ALG_STYLE_BACKGROUND_IMAGE 固定在代码视口。图片不透明度 0～100，模式 0 铺满裁切、
  * 1 完整显示、2 拉伸、3 原尺寸居中。调用方持有图片句柄。 */
 #define ALGUI_CODE_IMAGE_OPACITY "code-image-opacity"
@@ -86,8 +87,10 @@ ALG_API const char* ALG_CALL algui_code_editor_cell_text(alg_widget editor, int3
 ALG_API void ALG_CALL algui_code_editor_set_cell_background(alg_widget editor, int32_t row,
     int32_t column, alg_color background);
 #define ALGUI_CODE_WORDS_GLOBALS 2
-/* 复制区分大小写的 UTF-8 词表。functions 为 0 设置关键字，1 设置函数名，
- * ALGUI_CODE_WORDS_GLOBALS 设置其他代码页声明的全局变量。 */
+#define ALGUI_CODE_WORDS_MACROS  3
+/* 复制 UTF-8 词表。functions 为 0 设置关键字，1 设置函数名，
+ * ALGUI_CODE_WORDS_GLOBALS 设置其他代码页声明的全局变量，
+ * ALGUI_CODE_WORDS_MACROS 设置当前已定义的条件编译宏（ASCII 忽略大小写）。 */
 ALG_API void ALG_CALL algui_code_editor_set_words(alg_widget editor, int32_t functions,
     const char* const* words, int32_t count);
 /* 设置 Enter 提交时生成条件结构的两个命令名。NULL 或空串禁用对应命令。

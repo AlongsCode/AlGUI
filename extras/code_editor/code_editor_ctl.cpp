@@ -2087,6 +2087,16 @@ void ALG_CALL algui_code_editor_set_words(alg_widget widget, int32_t functions,
     const char* const* words, int32_t count) {
     auto* editor = code_of(widget);
     if (!editor) return;
+    if (functions == ALGUI_CODE_WORDS_MACROS) {
+        std::unordered_set<std::string> next;
+        for (int i = 0; words && i < count; ++i) {
+            if (words[i] && words[i][0]) next.emplace(fold_ascii_lower(words[i]));
+        }
+        if (next == editor->defined_macros) return;
+        editor->defined_macros = std::move(next);
+        alg_widget_invalidate(widget);
+        return;
+    }
     auto& set = functions == ALGUI_CODE_WORDS_GLOBALS ? editor->project_globals :
                 functions ? editor->functions : editor->keywords;
     set.clear();

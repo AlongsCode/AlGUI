@@ -206,6 +206,7 @@ struct CodeEditor : SourceDocument {
     std::unordered_set<std::string> keywords, functions;
     std::unordered_map<std::string, int> declared_functions;
     std::unordered_set<std::string> project_globals;
+    std::unordered_set<std::string> defined_macros;
     std::unordered_map<std::string, Declaration> global_names;
     std::vector<int> row_scopes;
     std::vector<std::unordered_map<std::string, Declaration>> local_names;
@@ -349,6 +350,7 @@ struct ResolvedEditorTheme {
     alg_color number_lit{26, 108, 117, 255};
     alg_color comment{71, 109, 67, 255};
     alg_color constant{136, 23, 152, 255};
+    alg_color macro{136, 23, 152, 255};
     alg_color local_var{180, 85, 0, 255};
     alg_color param_var{180, 85, 0, 255};
     alg_color member_var{180, 85, 0, 255};
@@ -455,6 +457,10 @@ bool declared_call(const CodeEditor& editor, const std::string& word, std::strin
                    size_t start, size_t end);
 Declaration variable_kind(const CodeEditor& editor, int scope, const std::string& word);
 alg_color variable_color(const ResolvedEditorTheme& theme, Declaration kind, bool for_decl = false);
+std::string fold_ascii_lower(std::string_view text);
+bool is_condition_attr_value_cell(const CodeEditor& editor, int row, Declaration kind, int col);
+std::vector<Span> syntax_condition_expr(const ResolvedEditorTheme& theme, const CodeEditor& editor,
+                                        std::string_view text, bool for_decl = false);
 std::vector<Span> syntax(const ResolvedEditorTheme& theme, const CodeEditor& editor,
                          int row, std::string_view text);
 std::string format_easy_statement(std::string_view raw);
@@ -739,6 +745,8 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
                                     std::string_view raw_text, bool focus_widget);
 const WrapBlockSpec* wrap_block_spec_for(int32_t kind) noexcept;
 const Flow* find_innermost_enclosing_flow(const CodeEditor& editor, int row, bool switch_only) noexcept;
+bool locate_flow_source_span(const CodeEditor& editor, const Flow& f,
+                             size_t& out_open, size_t& out_fallback, size_t& out_close);
 bool wrap_lines_in_block(alg_widget self, CodeEditor& editor, int32_t wrap_kind);
 bool convert_enclosing_block(alg_widget self, CodeEditor& editor, int32_t wrap_kind);
 bool insert_switch_branch_at_cur(alg_widget self, CodeEditor& editor);

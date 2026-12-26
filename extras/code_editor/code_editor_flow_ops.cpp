@@ -134,45 +134,6 @@ std::string build_flow_block_insertion(const SourceBlock& rule, std::string_view
     return insertion;
 }
 
-bool locate_flow_source_span(const CodeEditor& editor, const Flow& f,
-                             size_t& out_open, size_t& out_fallback, size_t& out_close) {
-    out_open = source_line_index_of(editor, f.first);
-    out_fallback = std::string::npos;
-    out_close = std::string::npos;
-    if (out_open == std::string::npos) return false;
-    auto strip_eol_trim = [](std::string_view s) -> std::string_view {
-        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
-        return trim_source(s);
-    };
-    int depth = 0;
-    for (size_t i = out_open; i < editor.source_lines.size(); ++i) {
-        const auto& sl = editor.source_lines[i];
-        std::string_view dir_body;
-        if (!sl.source_directive_word.empty()) {
-            dir_body = sl.source_directive_word;
-        } else {
-            const std::string_view b = strip_eol_trim(sl.original);
-            if (!b.starts_with('.')) continue;
-            dir_body = b.substr(1);
-        }
-        SourceRole role = SourceRole::Plain;
-        if (source_marker(editor, dir_body, role)) {
-            if (role == SourceRole::Start) {
-                ++depth;
-            } else if (role == SourceRole::Fallback && depth == 1 && out_fallback == std::string::npos) {
-                out_fallback = i;
-            } else if (role == SourceRole::End) {
-                --depth;
-                if (depth == 0) {
-                    out_close = i;
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 namespace source_delete {
 
 struct SourceFlowBlock {
@@ -725,6 +686,117 @@ std::string join_source_lines_with_eol(const std::vector<std::string>& lines, bo
     return out;
 }
 
+bool locate_flow_source_span(const CodeEditor& editor, const Flow& f,
+                             size_t& out_open, size_t& out_fallback, size_t& out_close) {
+    out_open = source_line_index_of(editor, f.first);
+    out_fallback = std::string::npos;
+    out_close = std::string::npos;
+    if (out_open == std::string::npos) return false;
+    auto strip_eol_trim = [](std::string_view s) -> std::string_view {
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.remove_suffix(1);
+        return trim_source(s);
+    };
+    int depth = 0;
+    for (size_t i = out_open; i < editor.source_lines.size(); ++i) {
+        const auto& sl = editor.source_lines[i];
+        std::string_view dir_body;
+        if (!sl.source_directive_word.empty()) {
+            dir_body = sl.source_directive_word;
+        } else {
+            const std::string_view b = strip_eol_trim(sl.original);
+            if (!b.starts_with('.')) continue;
+            dir_body = b.substr(1);
+        }
+        SourceRole role = SourceRole::Plain;
+        if (source_marker(editor, dir_body, role)) {
+            if (role == SourceRole::Start) {
+                ++depth;
+            } else if (role == SourceRole::Fallback && depth == 1 && out_fallback == std::string::npos) {
+                out_fallback = i;
+            } else if (role == SourceRole::End) {
+                --depth;
+                if (depth == 0) {
+                    out_close = i;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+namespace {
+
+// 在多分支块的默认分支首行（row == enclosing.otherwise）输入分支词时，
+// 将新分支插到默认分隔符（.默认 / .条件默认）之前，原默认分支及其已有语句顺延下移。
+bool insert_switch_case_before_fallback(alg_widget self, CodeEditor& editor,
+                                        const Flow& enclosing, int row, size_t index,
+                                        const std::string& branch_stmt,
+                                        bool start_edit, bool bare_added_parens,
+                                        bool focus_widget) {
+    size_t open_idx = 0, fb_idx = 0, close_idx = 0;
+    if (!locate_flow_source_span(editor, enclosing, open_idx, fb_idx, close_idx)) return false;
+    if (fb_idx == std::string::npos || fb_idx >= index || index >= close_idx) return false;
+
+    std::string source = serialize_source(editor);
+    const std::string eol = detect_source_eol(source);
+    size_t fs = 0, fc = 0, fe = 0;
+    size_t is = 0, ic = 0, ie = 0;
+    if (!line_byte_bounds(source, editor.source_bom, fb_idx, fs, fc, fe)) return false;
+    if (!line_byte_bounds(source, editor.source_bom, index, is, ic, ie)) return false;
+
+    std::string switch_indent = editor.source_lines[open_idx].prefix;
+    if (switch_indent.ends_with('.')) switch_indent.pop_back();
+    const auto& sl = editor.source_lines[index];
+    std::string body_indent =
+        (sl.prefix.starts_with(switch_indent) && sl.prefix.size() > switch_indent.size())
+            ? sl.prefix
+            : child_indent(editor.source_lines, open_idx, switch_indent);
+
+    bool has_more_default_rows = false;
+    for (size_t k = index + 1u; k < close_idx && k < editor.source_lines.size(); ++k) {
+        if (editor.source_lines[k].row >= 0) {
+            has_more_default_rows = true;
+            break;
+        }
+    }
+
+    // 先处理靠后的 index（默认首行），再在 fb_idx（.默认）前插入同级分支，避免前序字节偏移失效。
+    if (has_more_default_rows) {
+        source.erase(is, ie - is);
+    } else {
+        source.replace(is, ic - is, body_indent);
+    }
+    const std::string branch_txt = switch_indent + "." + branch_stmt + eol + body_indent + eol;
+    source.insert(fs, branch_txt);
+
+    SourceDocument probe;
+    int32_t perr = 0;
+    if (!parse_code_source(source, probe, perr, editor.source_blocks)) return false;
+    int new_branch_row = row;
+    if (fb_idx < probe.source_lines.size() && probe.source_lines[fb_idx].row >= 0) {
+        new_branch_row = probe.source_lines[fb_idx].row;
+    }
+    int new_body_row = new_branch_row;
+    if (fb_idx + 1u < probe.source_lines.size() && probe.source_lines[fb_idx + 1u].row >= 0) {
+        new_body_row = probe.source_lines[fb_idx + 1u].row;
+    }
+    const int target_row = (start_edit && !bare_added_parens) ? new_body_row : new_branch_row;
+    const int32_t target_caret = (start_edit && !bare_added_parens) ? 0 : -1;
+    const int line_delta = static_cast<int>(probe.source_lines.size()) -
+                           static_cast<int>(editor.source_lines.size());
+    if (!apply_rebuilt_source(self, editor, source, target_row, 0, target_caret,
+                              false, start_edit, fb_idx, line_delta, focus_widget)) {
+        return false;
+    }
+    if (start_edit && bare_added_parens && editor.row == new_branch_row && editor.input.widget) {
+        place_caret_in_empty_parens(editor);
+    }
+    return true;
+}
+
+} // namespace
+
 bool enter_source_statement(alg_widget self, CodeEditor& editor) {
     const int row = editor.row;
     if (row < 0 || editor.column != 0 || editor.declarations[row].kind != Declaration::None) return false;
@@ -815,7 +887,8 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         return false;
     }
     if (word.starts_with('.')) word.remove_prefix(1);
-    // 在判断块内输入分支词会开启下一个分支；在外部输入则新建判断块（如 判断 -> 判断开始）。
+    // 在多分支块的默认首行（row == enclosing->otherwise）输入分支词时，插入到默认分支之前作为同级分支；
+    // 在分支体内部或默认后续行输入分支词，则嵌套新的多分支块（如 判断 -> 判断开始）。
     SourceRole typed = SourceRole::Plain;
     const SourceBlock* rule = at_end && !directive ? source_marker(editor, word, typed) : nullptr;
     if (rule && !condition_matches(word, typed == SourceRole::Branch ? rule->branch : rule->start))
@@ -827,10 +900,11 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
                 enclosing = &flow;
         }
     }
-    const bool next_case = enclosing && enclosing->kind == FlowKind::Switch &&
-        (enclosing->otherwise < 0 || row < enclosing->otherwise) &&
+    const bool auto_close = style_flag(self, "code-auto-close-pairs", true);
+    const bool next_case = auto_close && enclosing && enclosing->kind == FlowKind::Switch &&
+        enclosing->otherwise == row &&
         find_source_block_at_row(editor, enclosing->first) == rule;
-    const bool make_block = style_flag(self, "code-auto-close-pairs", true) &&
+    const bool make_block = auto_close &&
         rule && (typed == SourceRole::Start || (typed == SourceRole::Branch && !next_case));
     const std::string_view check_cell_text = mid_split ? std::string_view(left_part) : std::string_view(draft);
     if (!make_block && !next_case && invalid_source_cell(editor, editor.source_blocks, row, 0, check_cell_text))
@@ -849,6 +923,13 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
     if (!mid_split && !committed_draft.empty() && style_flag(self, "code-auto-format", true)) {
         const std::string fmt = format_easy_statement(committed_draft);
         if (!fmt.empty()) committed_draft = fmt;
+    }
+    if (next_case) {
+        if (insert_switch_case_before_fallback(self, editor, *enclosing, row, index,
+                                               committed_draft, true, bare_block_added_parens, true)) {
+            return true;
+        }
+        return false;
     }
     // 若在已有流控头（如刚填完条件的 如果真 (a ＞ 0)）行尾按回车且下一行本身就是空块体行，
     // 直接提交格式化后的流控头并跳入该空行，避免叠出多余空行。
@@ -1503,7 +1584,7 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
         }
     }
     const bool next_case = enclosing && enclosing->kind == FlowKind::Switch &&
-        (enclosing->otherwise < 0 || row < enclosing->otherwise) &&
+        enclosing->otherwise == row &&
         find_source_block_at_row(editor, enclosing->first) == rule;
     const bool make_block = (typed == SourceRole::Start) || (typed == SourceRole::Branch && !next_case);
 
@@ -1522,6 +1603,11 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
         }
         const std::string fmt = format_easy_statement(spelling);
         if (!fmt.empty()) spelling = fmt;
+    }
+
+    if (next_case) {
+        return insert_switch_case_before_fallback(self, editor, *enclosing, row, index,
+                                                  spelling, false, false, focus_widget);
     }
 
     std::string source = serialize_source(editor, row, 0, spelling);
@@ -1760,12 +1846,14 @@ bool insert_switch_branch_at_cur(alg_widget self, CodeEditor& editor) {
     size_t is = 0, ic = 0, ie = 0;
     if (!line_byte_bounds(source, editor.source_bom, insert_before_idx, is, ic, ie)) return false;
 
+    const SourceBlock* blk = find_source_block_at_row(editor, f->first);
+    const std::string branch_kw = (blk && !blk->branch.empty()) ? blk->branch : std::string("判断");
     std::string indent = editor.source_lines[open_idx].prefix;
     if (indent.ends_with('.')) indent.pop_back();
-    const std::string branch_txt = indent + ".判断 ()" + eol + indent + "    " + eol;
+    const std::string branch_txt = indent + "." + branch_kw + " ()" + eol + indent + "    " + eol;
     source.insert(is, branch_txt);
 
-    // 预解析查出新插入 .判断 () 对应的显示行号，并将光标落入括号内
+    // 预解析查出新插入 .判断 () / .条件判断 () 对应的显示行号，并将光标落入括号内
     SourceDocument probe;
     int32_t perr = 0;
     if (!parse_code_source(source, probe, perr, editor.source_blocks)) return false;
@@ -1773,7 +1861,7 @@ bool insert_switch_branch_at_cur(alg_widget self, CodeEditor& editor) {
     if (insert_before_idx < probe.source_lines.size() && probe.source_lines[insert_before_idx].row >= 0) {
         target_row = probe.source_lines[insert_before_idx].row;
     }
-    const int32_t caret_b = static_cast<int32_t>(std::string("判断 (").size());
+    const int32_t caret_b = static_cast<int32_t>((branch_kw + " (").size());
     return apply_rebuilt_source(self, editor, source, target_row, 0, caret_b, false, true, insert_before_idx, 2);
 }
 
