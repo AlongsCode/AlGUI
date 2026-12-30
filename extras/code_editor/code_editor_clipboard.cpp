@@ -571,6 +571,55 @@ bool try_paste_switch_merge(alg_widget self, CodeEditor& editor, int row, size_t
     return false;
 }
 
+bool document_has_assembly_row(const CodeEditor& editor) {
+    for (const auto& d : editor.declarations) {
+        if (assembly_row(d.kind)) return true;
+    }
+    return false;
+}
+
+bool is_assembly_header_line(std::string_view line) {
+    return starts_with_decl_kw(trim_source(line), ".程序集");
+}
+
+// 同一代码页仅允许存在一个顶层 .程序集 / 类模块头。
+// keep_first=false 时剥离剪贴板中的全部 .程序集 声明行及其紧随 .属性 续行；
+// keep_first=true 时仅保留首个 .程序集，防止全选整页粘贴损坏的重复程序集文本。
+bool strip_pasted_assembly_headers(std::vector<std::string>& lines, bool keep_first) {
+    bool seen_first = false;
+    bool stripped = false;
+    std::vector<std::string> out;
+    out.reserve(lines.size());
+    size_t i = 0;
+    while (i < lines.size()) {
+        const auto t = trim_source(lines[i]);
+        if (is_assembly_header_line(t)) {
+            if (keep_first && !seen_first) {
+                seen_first = true;
+                out.push_back(std::move(lines[i++]));
+                continue;
+            }
+            stripped = true;
+            ++i;
+            while (i < lines.size() && starts_with_decl_kw(trim_source(lines[i]), ".属性")) {
+                ++i;
+            }
+            continue;
+        }
+        out.push_back(std::move(lines[i++]));
+    }
+    if (!stripped) return false;
+    size_t first_non_blank = 0;
+    while (first_non_blank < out.size() && trim_source(out[first_non_blank]).empty()) {
+        ++first_non_blank;
+    }
+    if (first_non_blank > 0) {
+        out.erase(out.begin(), out.begin() + static_cast<ptrdiff_t>(first_non_blank));
+    }
+    lines = std::move(out);
+    return true;
+}
+
 } // namespace
 
 bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_view clip_utf8) {
@@ -583,6 +632,7 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
     if (editor.selection.all) {
         std::vector<std::string> full_lines = raw_lines;
         normalize_easy_clipboard_lines(full_lines, false);
+        strip_pasted_assembly_headers(full_lines, /*keep_first=*/true);
         std::string full_clip;
         for (size_t i = 0; i < full_lines.size(); ++i) {
             if (i > 0) full_clip += '\n';
@@ -597,6 +647,16 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
     }
 
     normalize_easy_clipboard_lines(raw_lines, true);
+    if (document_has_assembly_row(editor)) {
+        const bool stripped_asm = strip_pasted_assembly_headers(raw_lines, /*keep_first=*/false);
+        const bool has_non_blank = std::any_of(raw_lines.begin(), raw_lines.end(), [](const std::string& s) {
+            return !trim_source(s).empty();
+        });
+        if (stripped_asm && !has_non_blank) {
+            // 剪贴板仅包含 .程序集 声明行时静默吞掉，绝不生成第二个程序集头，也不退化为单元格文本粘贴。
+            return true;
+        }
+    }
     if (raw_lines.empty()) return false;
     const std::vector<std::string> pasted_lines = strip_common_indent(raw_lines);
 
@@ -663,12 +723,29 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
         int anchor_row = row;
         const std::string_view first_t = trim_source(pasted_lines[0]);
         if (first_t.starts_with(".子程序")) {
+            bool found_sub = false;
             for (int r = row; r >= 0; --r) {
                 if (editor.declarations[static_cast<size_t>(r)].kind == Declaration::Sub) {
                     anchor_row = std::max(row, sub_body_end(editor, r));
+                    found_sub = true;
                     break;
                 }
             }
+            if (!found_sub) {
+                // 光标位于 .程序集 / .程序集变量 区时，把新 .子程序 贴在程序集变量声明区之后，避免插断程序集头与程序集变量
+                int scan = decl_block_end_row(editor, row);
+                while (scan + 1 < static_cast<int>(editor.declarations.size())) {
+                    const auto nk = editor.declarations[static_cast<size_t>(scan + 1)].kind;
+                    if (nk == Declaration::AssemblyVar || nk == Declaration::Attribute) {
+                        ++scan;
+                    } else {
+                        break;
+                    }
+                }
+                anchor_row = scan;
+            }
+        } else if (first_t.starts_with(".程序集变量")) {
+            anchor_row = decl_block_end_row(editor, row);
         } else if (first_t.starts_with(".DLL命令")) {
             anchor_row = find_decl_cluster_end(editor, row, Declaration::DllCmd);
         } else if (first_t.starts_with(".数据类型")) {

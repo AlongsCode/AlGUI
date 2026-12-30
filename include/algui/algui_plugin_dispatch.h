@@ -1320,5 +1320,7 @@
 #define algui_code_editor_select_row (alg_plugin_host_api_()->pfn_algui_code_editor_select_row)
 #define alg_canvas_measure_text_lines (alg_plugin_host_api_()->pfn_alg_canvas_measure_text_lines)
 #define alg_canvas_text_line_starts (alg_plugin_host_api_()->pfn_alg_canvas_text_line_starts)
+#define alg_window_client_to_screen (alg_plugin_host_api_()->pfn_alg_window_client_to_screen)
+#define alg_window_show_no_activate (alg_plugin_host_api_()->pfn_alg_window_show_no_activate)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */

@@ -1500,36 +1500,20 @@ void arm_hover_at(alg_widget self, CodeEditor& editor, const alg_rect& body, flo
         dismiss_hover(self, editor);
         return;
     }
-    algui_code_hover_info probe{};
-    if (!code_editor_hit_test_local(self, editor, body, local_x, local_y, probe)) {
-        dismiss_hover(self, editor);
-        return;
-    }
-    if (editor.hover_active) {
-        const bool same_cell = (probe.row == editor.hover_active_row &&
-                                probe.column == editor.hover_active_col &&
-                                probe.on_heading == editor.hover_active_heading &&
-                                editor.hover_active_tag == probe.heading_utf8);
-        const float dx = local_x - editor.hover_active_x;
-        const float dy = local_y - editor.hover_active_y;
-        const bool near_same = same_cell &&
-            (probe.on_heading != 0 ||
-             (static_cast<size_t>(probe.row) < editor.declarations.size() &&
-              editor.declarations[static_cast<size_t>(probe.row)].kind != Declaration::None) ||
-             (dx * dx + dy * dy <= 36.0f));
-        if (near_same) return;
-        dismiss_hover(self, editor);
-    }
-    if (editor.hover_pending) {
-        const float dx = local_x - editor.hover_local_x;
-        const float dy = local_y - editor.hover_local_y;
-        if (dx * dx + dy * dy <= 9.0f) return;
-    }
+    (void)body;
+    if ((editor.hover_active || editor.hover_pending) &&
+        local_x == editor.hover_local_x && local_y == editor.hover_local_y) return;
+    if (editor.hover_active) dismiss_hover(self, editor);
+    // 移动事件只重置时钟；停止后才计算字符命中和语义。
+    editor.hover_since = std::chrono::steady_clock::now();
     editor.hover_local_x = local_x;
     editor.hover_local_y = local_y;
     editor.hover_dwell_ms = 0.0f;
     editor.hover_pending = true;
-    alg_widget_request_frame(self, 32.0f);
+    const float hover_target_ms = std::clamp(
+        alg_widget_style_number(self, ALGUI_CODE_HOVER_DWELL_MS, 700.0f, ALG_STATE_NORMAL),
+        50.0f, 5000.0f);
+    alg_widget_request_frame(self, hover_target_ms);
 }
 
 void resolve_attr_host_cell(CodeEditor& editor, const alg_rect& body, int row, int col,

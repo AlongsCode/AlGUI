@@ -117,6 +117,9 @@ int32_t CodeEvent::pointer_down() const {
                 if (phit.kind == ParamHitResult::Kind::KeyCell) {
                     return begin_param_edit_path(self, *editor, row, phit.path, phit.local_x, true) ? 1 : 0;
                 }
+                if (phit.kind == ParamHitResult::Kind::ParamLabelCell) {
+                    return select_param_label_path(self, *editor, row, phit.path) ? 1 : 0;
+                }
                 if (phit.kind == ParamHitResult::Kind::ValueCell) {
                     return begin_param_edit_path(self, *editor, row, phit.path, phit.local_x, false) ? 1 : 0;
                 }
@@ -908,9 +911,13 @@ int32_t CodeEvent::tick() const {
         need_paint = true;
     }
     bool need_hover_tick = false;
+    const float hover_target_ms = std::clamp(
+        alg_widget_style_number(self, ALGUI_CODE_HOVER_DWELL_MS, 700.0f, ALG_STATE_NORMAL),
+        50.0f, 5000.0f);
     if (editor->hover_pending && editor->hover_cb) {
-        editor->hover_dwell_ms += dt;
-        if (editor->hover_dwell_ms >= 320.0f) {
+        editor->hover_dwell_ms = std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - editor->hover_since).count();
+        if (editor->hover_dwell_ms >= hover_target_ms) {
             editor->hover_pending = false;
             editor->hover_dwell_ms = 0.0f;
             algui_code_hover_info hi{};
@@ -947,7 +954,7 @@ int32_t CodeEvent::tick() const {
     if (need_paint) alg_widget_invalidate(self);
     const float next_ms = edge_drag ? 16.0f
                         : vp_anim ? 8.0f
-                        : need_hover_tick ? 32.0f
+                        : need_hover_tick ? std::min(flag_next_ms, std::max(1.0f, hover_target_ms - editor->hover_dwell_ms))
                         : flag_next_ms;
     alg_widget_request_frame(self, next_ms);
     return 1;
@@ -2803,6 +2810,16 @@ int32_t ALG_CALL algui_code_editor_get_param_item(alg_widget widget, int32_t row
         copy_utf8_field(out_meta->flags_utf8, sizeof(out_meta->flags_utf8), m.flags);
         copy_utf8_field(out_meta->remark_utf8, sizeof(out_meta->remark_utf8), m.remark);
         out_meta->optional = m.optional ? 1 : 0;
+        int32_t ac = 0;
+        for (const auto& at : m.attrs) {
+            if (ac >= ALGUI_CODE_PARAM_ATTR_MAX) break;
+            copy_utf8_field(out_meta->attrs[ac].name_utf8,
+                            sizeof(out_meta->attrs[ac].name_utf8), at.first);
+            copy_utf8_field(out_meta->attrs[ac].value_utf8,
+                            sizeof(out_meta->attrs[ac].value_utf8), at.second);
+            ++ac;
+        }
+        out_meta->attr_count = ac;
     }
     if (value_buf && value_cap > 0) {
         copy_utf8_field(value_buf, static_cast<size_t>(value_cap),
@@ -2976,6 +2993,7 @@ int32_t ALG_CALL algui_code_editor_active_param_info(alg_widget widget,
     out_info->param_index = leaf_idx;
     out_info->editing = editor->editing_param ? 1 : 0;
     out_info->is_key = (editor->editing_param && editor->editing_param_key) ? 1 : 0;
+    out_info->label_hit = editor->active_param_label ? 1 : 0;
     copy_utf8_field(out_info->callee_utf8, sizeof(out_info->callee_utf8), node->callee);
     if (static_cast<size_t>(leaf_idx) < node->meta.size()) {
         const auto& pm = node->meta[static_cast<size_t>(leaf_idx)];
@@ -2984,6 +3002,16 @@ int32_t ALG_CALL algui_code_editor_active_param_info(alg_widget widget,
         copy_utf8_field(out_info->meta.flags_utf8, sizeof(out_info->meta.flags_utf8), pm.flags);
         copy_utf8_field(out_info->meta.remark_utf8, sizeof(out_info->meta.remark_utf8), pm.remark);
         out_info->meta.optional = pm.optional ? 1 : 0;
+        int32_t ac = 0;
+        for (const auto& at : pm.attrs) {
+            if (ac >= ALGUI_CODE_PARAM_ATTR_MAX) break;
+            copy_utf8_field(out_info->meta.attrs[ac].name_utf8,
+                            sizeof(out_info->meta.attrs[ac].name_utf8), at.first);
+            copy_utf8_field(out_info->meta.attrs[ac].value_utf8,
+                            sizeof(out_info->meta.attrs[ac].value_utf8), at.second);
+            ++ac;
+        }
+        out_info->meta.attr_count = ac;
     }
     return 1;
 }

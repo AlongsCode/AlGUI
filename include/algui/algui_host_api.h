@@ -1359,6 +1359,8 @@ typedef struct alg_host_api {
     int32_t (ALG_CALL *pfn_algui_code_editor_select_row)(alg_widget editor, int32_t row);
     int32_t (ALG_CALL *pfn_alg_canvas_measure_text_lines)(alg_canvas* canvas, alg_widget owner, const char* text_utf8, float max_width, int32_t* out_lines, float* out_widest);
     int32_t (ALG_CALL *pfn_alg_canvas_text_line_starts)(alg_canvas* canvas, alg_widget owner, const char* text_utf8, float max_width, int32_t* out_offsets, int32_t cap);
+    alg_point (ALG_CALL *pfn_alg_window_client_to_screen)(alg_window window, alg_point client);
+    void (ALG_CALL *pfn_alg_window_show_no_activate)(alg_window window);
 } alg_host_api;
 
 /* Passed by an AlGUI host when initializing external widget plugins. */

@@ -176,6 +176,14 @@ alg_point algui_dock_client_to_screen(alg_window window, alg_point client) {
     return client;
 }
 
+extern "C" ALG_API alg_point ALG_CALL alg_window_client_to_screen(alg_window window, alg_point client) {
+    return algui_dock_client_to_screen(window, client);
+}
+
+extern "C" ALG_API void ALG_CALL alg_window_show_no_activate(alg_window window) {
+    if (auto* w = as_window(window)) w->show(false);
+}
+
 alg_point algui_dock_screen_to_client(alg_window window, alg_point screen) {
     if (auto* w = as_window(window)) {
         const auto origin = w->client_origin_on_screen();

@@ -22,6 +22,8 @@ extern "C" {
 #define ALGUI_CODE_MACRO_COLOR "code-macro-color"
 /* 参数展开样式：0 = 经典简单展开（原版缩进树行，默认），1 = 智能参数表格展开 */
 #define ALGUI_CODE_PARAM_EXPAND_STYLE "code-param-expand-style"
+/* 悬停触发停顿毫秒数：默认 700ms，范围 [50, 5000] */
+#define ALGUI_CODE_HOVER_DWELL_MS "code-hover-dwell-ms"
 /* ALG_STYLE_BACKGROUND_IMAGE 固定在代码视口。图片不透明度 0～100，模式 0 铺满裁切、
  * 1 完整显示、2 拉伸、3 原尺寸居中。调用方持有图片句柄。 */
 #define ALGUI_CODE_IMAGE_OPACITY "code-image-opacity"
@@ -239,6 +241,12 @@ ALG_API void ALG_CALL algui_code_editor_on_edit_end(alg_widget editor, alg_click
 /* 语句行调用参数 + / - 展开收缩子表元数据与接口（纯 UI 投影，不影响 .e 源码序列化）。 */
 /* 单项参数和悬停查询要求完整输出对象，兼容整块清零的缓冲区。
    参数提供者收到的是固定布局数组，须保留库为每项填写的 struct_size。 */
+#define ALGUI_CODE_PARAM_ATTR_MAX 8
+typedef struct algui_code_param_attr {
+    char name_utf8[48];         /* 扩展属性名（如 "JSON名"） */
+    char value_utf8[128];       /* 扩展属性值 */
+} algui_code_param_attr;
+
 typedef struct algui_code_param_meta {
     uint32_t struct_size;       /* = sizeof(algui_code_param_meta) */
     char     name_utf8[64];     /* 参数名（如 "提示信息"） */
@@ -246,6 +254,8 @@ typedef struct algui_code_param_meta {
     char     flags_utf8[64];    /* 修饰符（如 "可空" / "参考 可空" / "数组"） */
     char     remark_utf8[192];  /* 备注说明 */
     int32_t  optional;          /* 非 0 = 可空参数 */
+    int32_t  attr_count;        /* 扩展属性条数（<= ALGUI_CODE_PARAM_ATTR_MAX） */
+    algui_code_param_attr attrs[ALGUI_CODE_PARAM_ATTR_MAX]; /* 参数多属性名/属性值 */
 } algui_code_param_meta;
 
 /* 宿主参数元数据提供者：返回解析出的形参总数（>= 0；未知返回 -1），最多写入 min(total, capacity) 条。 */
@@ -288,6 +298,7 @@ typedef struct algui_code_active_param_info {
     int32_t               param_index;       /* 当前所在形参 0-based 下标 */
     int32_t               editing;           /* 1 = 正在内联编辑该参数 */
     int32_t               is_key;            /* 1 = 正在编辑 JSON 键名 */
+    int32_t               label_hit;         /* 1 = 当前选中的是参数名/前缀（非值格） */
     char                  callee_utf8[128];  /* 直接所属调用名（含嵌套调用） */
     algui_code_param_meta meta;              /* 当前参数元数据（名称/类型/修饰/备注/可空） */
 } algui_code_active_param_info;

@@ -13,6 +13,12 @@ bool validate_param_meta(algui_code_param_meta& meta) {
     meta.type_utf8[sizeof(meta.type_utf8) - 1] = '\0';
     meta.flags_utf8[sizeof(meta.flags_utf8) - 1] = '\0';
     meta.remark_utf8[sizeof(meta.remark_utf8) - 1] = '\0';
+    const int32_t ac = (meta.attr_count < 0) ? 0 : meta.attr_count;
+    meta.attr_count = (ac > ALGUI_CODE_PARAM_ATTR_MAX) ? ALGUI_CODE_PARAM_ATTR_MAX : ac;
+    for (int32_t ai = 0; ai < meta.attr_count; ++ai) {
+        meta.attrs[ai].name_utf8[sizeof(meta.attrs[ai].name_utf8) - 1] = '\0';
+        meta.attrs[ai].value_utf8[sizeof(meta.attrs[ai].value_utf8) - 1] = '\0';
+    }
     return true;
 }
 
@@ -387,6 +393,10 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
             dst.flags = src.flags_utf8;
             dst.remark = sanitize_single_line_remark(src.remark_utf8);
             dst.optional = (src.optional != 0);
+            for (int32_t ai = 0; ai < src.attr_count && ai < ALGUI_CODE_PARAM_ATTR_MAX; ++ai) {
+                dst.attrs.emplace_back(sanitize_single_line_remark(src.attrs[ai].name_utf8),
+                                       sanitize_single_line_remark(src.attrs[ai].value_utf8));
+            }
         } else if (out.variadic && meta_count > 0) {
             const auto& tmpl = out.meta[static_cast<size_t>(meta_count - 1)];
             dst.name = tmpl.name + " " + std::to_string(i - meta_count + 2);
@@ -1770,6 +1780,10 @@ ParamHitResult hit_test_param_table(const CodeEditor& editor, const alg_rect& bo
                     }
                 }
                 const alg_rect vr = param_value_cell_rect(editor, body, tbl, static_cast<int>(k));
+                if (px < vr.x) {
+                    // 经典简单展开：点击“※参数名：”前缀区域只选中参数名（供提示页显示当前参数注释），不进入值编辑。
+                    return {ParamHitResult::Kind::ParamLabelCell, std::move(item_path), 0.0f};
+                }
                 const float lx = (px >= vr.x && px <= vr.x + vr.w) ? (px - vr.x - pad) : 1e6f;
                 return {ParamHitResult::Kind::ValueCell, std::move(item_path), lx};
             }
@@ -1802,6 +1816,10 @@ ParamHitResult hit_test_param_table(const CodeEditor& editor, const alg_rect& bo
                 }
             }
             const alg_rect vr = param_value_cell_rect(editor, body, tbl, static_cast<int>(k));
+            if (px < vr.x) {
+                // 智能参数表：参数名/类型列（值列左侧）点击显示当前参数注释。
+                return {ParamHitResult::Kind::ParamLabelCell, std::move(item_path), 0.0f};
+            }
             const float lx = (px >= vr.x && px <= vr.x + vr.w) ? (px - vr.x - pad) : 1e6f;
             return {ParamHitResult::Kind::ValueCell, std::move(item_path), lx};
         }
@@ -2128,6 +2146,39 @@ bool toggle_param_path_expand_impl(alg_widget self, CodeEditor& editor, int row,
     return set_param_path_expanded_impl(self, editor, row, path, !currently);
 }
 
+bool select_param_label_path(alg_widget self, CodeEditor& editor, int row, const ParamPath& path) {
+    if (!editor.source_mode || row < 0 || row >= static_cast<int>(editor.rows.size()) || path.empty()) {
+        return false;
+    }
+    if (editor.row >= 0 || editor.editing_param) finish(self, editor, true, false, false, false);
+    const ParamPath table_path(path.begin(), path.end() - 1);
+    if (!is_param_path_expanded(editor, row, table_path)) return false;
+    const alg_rect body = alg_widget_get_bounds(self);
+    sync_view(self, editor, body);
+    const auto it = editor.param_tables.find(row);
+    const ExpandedParamTable* node = nullptr;
+    int leaf_idx = -1;
+    if (it == editor.param_tables.end() || !find_param_table_and_index(it->second, path, node, leaf_idx)) {
+        return false;
+    }
+    if (!node || leaf_idx < 0) return false;
+    editor.row = -1;
+    editor.column = -1;
+    editor.active_row = row;
+    editor.active_col = 0;
+    editor.active_param_row = row;
+    editor.active_param_path = path;
+    editor.editing_param = false;
+    editor.editing_param_key = false;
+    editor.active_param_label = true;
+    clear_row_selection(editor);
+    if (editor.input.widget) alg_widget_set_visible(editor.input.widget, 0);
+    alg_widget_set_focus(self);
+    if (editor.caret_change) editor.caret_change(self, row, 0, 0, "", editor.caret_change_user);
+    alg_widget_invalidate(self);
+    return true;
+}
+
 bool begin_param_edit_path(alg_widget self, CodeEditor& editor, int row,
                            const ParamPath& path, float local_x, bool edit_key) {
     if (editor.readonly || !editor.source_mode || row < 0 || row >= static_cast<int>(editor.rows.size()) || path.empty()) {
@@ -2181,6 +2232,7 @@ bool begin_param_edit_path(alg_widget self, CodeEditor& editor, int row,
     editor.active_param_path = path;
     editor.editing_param = true;
     editor.editing_param_key = do_key;
+    editor.active_param_label = false;
     clear_row_selection(editor);
     editor.goal_x = -1.0f;
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include <algui/algui_extras.h>
 
@@ -40,6 +41,7 @@ struct ParamMetaEntry {
     std::string flags;
     std::string remark;
     bool optional = false;
+    std::vector<std::pair<std::string, std::string>> attrs;
 };
 
 struct ParsedCallArg {
@@ -93,7 +95,7 @@ struct ExpandedParamTable {
 };
 
 struct ParamHitResult {
-    enum class Kind { None, Toggle, KeyCell, ValueCell };
+    enum class Kind { None, Toggle, KeyCell, ValueCell, ParamLabelCell };
     Kind kind = Kind::None;
     ParamPath path;
     float local_x = 0.0f;
@@ -237,6 +239,7 @@ struct CodeEditor : SourceDocument {
     ParamPath active_param_path;
     bool editing_param = false;
     bool editing_param_key = false;
+    bool active_param_label = false;
     DocumentHistory history;
     float statement_lead = kStatementLead;
     algui_code_editor_change_fn change = nullptr;
@@ -279,6 +282,7 @@ struct CodeEditor : SourceDocument {
     alg_rect ctrl_link_rect{};
     bool hover_pending = false;
     bool hover_active = false;
+    std::chrono::steady_clock::time_point hover_since{};
     float hover_dwell_ms = 0.0f;
     float hover_local_x = -1.0f;
     float hover_local_y = -1.0f;
@@ -603,6 +607,7 @@ bool set_param_path_expanded_impl(alg_widget self, CodeEditor& editor, int row,
 bool toggle_param_path_expand_impl(alg_widget self, CodeEditor& editor, int row, const ParamPath& path);
 bool begin_param_edit_path(alg_widget self, CodeEditor& editor, int row, const ParamPath& path,
                            float local_x, bool edit_key = false);
+bool select_param_label_path(alg_widget self, CodeEditor& editor, int row, const ParamPath& path);
 bool begin_param_edit(alg_widget self, CodeEditor& editor, int row, int param_index, float local_x);
 bool expand_all_param_paths_recursive(alg_widget self, CodeEditor& editor, int row);
 void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expanded, bool hovered,

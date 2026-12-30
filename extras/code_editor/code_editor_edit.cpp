@@ -728,6 +728,7 @@ bool ensure_input_widget(alg_widget self, CodeEditor& editor, const alg_rect& bo
 
 bool begin(alg_widget self, CodeEditor& editor, const alg_rect& bounds, int row, int col, float x) {
     if (editor.editing_param) finish_param_edit(self, editor, true, false, false);
+    editor.active_param_label = false;
     auto* cell = cell_at(editor, row, col);
     if (!cell || !cell->editable) return false;
     if (!ensure_input_widget(self, editor, bounds)) return false;

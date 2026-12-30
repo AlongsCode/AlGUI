@@ -26,6 +26,9 @@ ALG_API int32_t ALG_CALL alg_window_monitors(alg_window window, alg_monitor_info
  * 传 NULL 重新约束当前窗口，适合在 ALG_DESKTOP_DISPLAY_CHANGED 后调用。 */
 ALG_API int32_t ALG_CALL alg_window_get_bounds_px(alg_window window, alg_desktop_rect* out);
 ALG_API int32_t ALG_CALL alg_window_restore_bounds(alg_window window, const alg_desktop_rect* saved);
+/* 客户区逻辑坐标转屏幕逻辑坐标；以及以不激活方式显示无边框/弹层窗口。 */
+ALG_API alg_point ALG_CALL alg_window_client_to_screen(alg_window window, alg_point client);
+ALG_API void ALG_CALL alg_window_show_no_activate(alg_window window);
 
 typedef enum alg_system_theme {
     ALG_THEME_UNKNOWN = 0,
