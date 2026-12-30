@@ -586,8 +586,13 @@ bool is_assembly_header_line(std::string_view line) {
 // keep_first=false 时剥离剪贴板中的全部 .程序集 声明行及其紧随 .属性 续行；
 // keep_first=true 时仅保留首个 .程序集，防止全选整页粘贴损坏的重复程序集文本。
 bool strip_pasted_assembly_headers(std::vector<std::string>& lines, bool keep_first) {
+    size_t asm_count = 0;
+    for (const auto& ln : lines) {
+        if (is_assembly_header_line(ln)) ++asm_count;
+    }
+    if (asm_count == 0 || (keep_first && asm_count == 1)) return false;
+
     bool seen_first = false;
-    bool stripped = false;
     std::vector<std::string> out;
     out.reserve(lines.size());
     size_t i = 0;
@@ -599,7 +604,6 @@ bool strip_pasted_assembly_headers(std::vector<std::string>& lines, bool keep_fi
                 out.push_back(std::move(lines[i++]));
                 continue;
             }
-            stripped = true;
             ++i;
             while (i < lines.size() && starts_with_decl_kw(trim_source(lines[i]), ".属性")) {
                 ++i;
@@ -608,7 +612,6 @@ bool strip_pasted_assembly_headers(std::vector<std::string>& lines, bool keep_fi
         }
         out.push_back(std::move(lines[i++]));
     }
-    if (!stripped) return false;
     size_t first_non_blank = 0;
     while (first_non_blank < out.size() && trim_source(out[first_non_blank]).empty()) {
         ++first_non_blank;
@@ -770,6 +773,9 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
         next_src.insert(le, has_eol ? (ins + eol) : (eol + ins + eol));
         return apply_rebuilt_source(self, editor, next_src, anchor_row + 1, 0, 0,
                                     false, false, idx + 1, static_cast<int>(pasted_lines.size()));
+    }
+    if (is_synthetic_blank_landing(editor, row)) {
+        if (!materialize_blank_landing(self, editor, row, false)) return false;
     }
     const size_t idx = source_line_index_of(editor, row);
     if (idx == std::string::npos) return false;

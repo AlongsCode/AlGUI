@@ -1390,7 +1390,7 @@ void Win32Platform::destroy_window(void* native) {
 namespace {
 /// 剪贴板由进程独占。短暂重试后返回失败，避免 UI 线程长时间等待。
 bool open_clipboard_retry(HWND owner = nullptr) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 25; ++i) {
         if (::OpenClipboard(owner)) return true;
         ::Sleep(5);
     }
