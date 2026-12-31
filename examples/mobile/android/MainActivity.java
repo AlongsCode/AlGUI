@@ -3,6 +3,7 @@ package org.alongscode.algui.demo;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.MessageQueue;
@@ -12,9 +13,12 @@ import android.text.InputType;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -52,6 +56,30 @@ public final class MainActivity extends Activity {
         scene = new SceneView();
         content.addView(scene);
         setContentView(content);
+        applySystemBarAppearance(content);
+        content.post(() -> applySystemBarAppearance(content));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarAppearance(View root) {
+        TypedValue tv = new TypedValue();
+        boolean light = !getTheme().resolveAttribute(android.R.attr.isLightTheme, tv, true)
+                || tv.data != 0;
+        Window window = getWindow();
+        if (window == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = window.getInsetsController();
+            if (ctrl != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            int flags = root.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            root.setSystemUiVisibility(light ? (flags | lightFlags) : (flags & ~lightFlags));
+        }
     }
 
     @Override public void onBackPressed() {

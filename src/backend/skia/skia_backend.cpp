@@ -324,6 +324,7 @@ public:
         return dynamic_cast<const SkiaImage*>(&image);
     }
     bool has_paragraph_support() const noexcept { return unicode_ != nullptr; }
+    SkFontMgr* font_manager() const noexcept { return fonts_.manager().get(); }
     skia_port::GpuDevice* gpu() const noexcept { return gpu_.get(); }
 
 private:
@@ -1715,9 +1716,16 @@ bool SkiaSurface::draw_text_effect(const TextRun& run, const RectF& rect, HAlign
     if (fx.weight > 0) st.weight = std::clamp(fx.weight, 100, 900);
     if (fx.italic) st.italic = true;
 
+    // 普通模式直接走 SkParagraph（具备完整多脚本/CJK/Emoji 回退链，避免移动端中文变方块）
+    if (fx.kind == 0) {
+        const TextRun plain_run{run.text, &st};
+        draw_text(plain_run, rect, fx.fill, h, v);
+        return true;
+    }
+
     sk_sp<SkTypeface> tf = backend_.typeface(st);
     const std::string& utf8 = run.text->utf8();
-    // 若当前字体缺少非 ASCII 字形（例如拉丁字体画中文），回退到平台默认字体
+    // 若当前字体缺少非 ASCII 字形（例如拉丁字体画中文），优先按码点查系统回退字体（Android NotoSansCJK 等）
     for (size_t i = 0; i < utf8.size(); ++i) {
         const unsigned char b = static_cast<unsigned char>(utf8[i]);
         if (b >= 0x80u) {
@@ -1728,11 +1736,25 @@ bool SkiaSurface::draw_text_effect(const TextRun& run, const RectF& rect, HAlign
                 cp = ((b & 0x0Fu) << 12) |
                      ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 6) |
                      (static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu);
+            } else if ((b & 0xF8u) == 0xF0u && i + 3 < utf8.size()) {
+                cp = ((b & 0x07u) << 18) |
+                     ((static_cast<unsigned char>(utf8[i + 1]) & 0x3Fu) << 12) |
+                     ((static_cast<unsigned char>(utf8[i + 2]) & 0x3Fu) << 6) |
+                     (static_cast<unsigned char>(utf8[i + 3]) & 0x3Fu);
             }
             if (cp != 0 && (!tf || tf->unicharToGlyph(cp) == 0)) {
-                TextStyle fb = st;
-                fb.font_family_utf8 = default_font_family;
-                if (auto cjk = backend_.typeface(fb)) tf = std::move(cjk);
+                const SkFontStyle fs(st.weight, SkFontStyle::kNormal_Width,
+                                     st.italic ? SkFontStyle::kItalic_Slant : SkFontStyle::kUpright_Slant);
+                if (SkFontMgr* mgr = backend_.font_manager()) {
+                    if (auto matched = mgr->matchFamilyStyleCharacter(nullptr, fs, nullptr, 0, cp)) {
+                        tf = std::move(matched);
+                    }
+                }
+                if (!tf || tf->unicharToGlyph(cp) == 0) {
+                    TextStyle fb = st;
+                    fb.font_family_utf8 = default_font_family;
+                    if (auto cjk = backend_.typeface(fb)) tf = std::move(cjk);
+                }
             }
             break;
         }

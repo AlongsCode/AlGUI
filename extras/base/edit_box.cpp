@@ -5,6 +5,7 @@
 
 #include "edit_line.h"
 #include "../shared/extras_util.h"
+#include "../shared/scroll_motion.h"
 #include "../shared/surface_color.h"
 #include "../shared/utf8.h"
 
@@ -173,8 +174,9 @@ struct EditBoxState {
     /// 这时控件只用组字串算光标/滚动，不能自己再画一遍（会叠出双份字）。
     int32_t preedit_system_drawn = 0;
 
-    // 多行编辑框的滚动条状态。
-    algui::extras::Viewport vp;
+    // 多行编辑框的滚动条状态与触屏惯性滚动。
+    algui::extras::Viewport     vp;
+    algui::extras::ScrollMotion motion;
 
     // 搜索框模式 & 拒绝抖动微交互（全部收敛后零空闲 CPU）
     alg_spring focus_spring{};     ///< 聚焦动画进度，范围 0 到 1
@@ -517,11 +519,9 @@ size_t edit_bytes_at_xy(alg_widget widget, EditBoxState* state, float x,
     if (state->line_count <= 0) return 0;
     const alg_rect inner = edit_inner_rect(widget);
     const float line_h = edit_line_height(widget);
-    // ① y → 视觉行（再减垂直滚动）。负 y（拖到框上方）自然落到第 0 行。
+    // ① y → 视觉行（再加垂直滚动；支持触屏滑动后的小数行偏移）。负 y 自然落到第 0 行。
     const float local_y = y - inner.y;
-    int32_t line = static_cast<int32_t>(local_y / line_h);
-    if (local_y < 0.0f) line = static_cast<int32_t>(local_y / line_h) - 1;
-    line += static_cast<int32_t>(state->scroll_y);
+    int32_t line = static_cast<int32_t>(std::floor(local_y / line_h + state->scroll_y));
     if (line < 0) line = 0;
     if (line >= state->line_count) line = state->line_count - 1;
     const int32_t row_start = state->lines[line].start;
@@ -2248,6 +2248,21 @@ void edit_bar_to_scroll(alg_widget widget, EditBoxState* state) {
     }
 }
 
+/// 视口 → 滚动真值（触屏平移/惯性滚动保留小数行偏移，确保低速慢滑逐像素平滑）。
+void edit_pan_to_scroll(alg_widget widget, EditBoxState* state) {
+    const float lh = edit_line_height(widget);
+    if (lh <= 0.0f) return;
+    const float max_scroll = state->vp.max_y() / lh;
+    float next = state->vp.y / lh;
+    if (next < 0.0f || max_scroll <= 0.0f) next = 0.0f;
+    else if (next > max_scroll) next = max_scroll;
+    state->caret_follow = 0;
+    if (next != state->scroll_y) {
+        state->scroll_y = next;
+        alg_widget_invalidate(widget);
+    }
+}
+
 // 滚动条命中优先于文本选择。
 int32_t edit_bar_press(alg_widget widget, EditBoxState* state, float x, float y) {
     if (style_flag(widget, ALGUI_STYLE_MULTILINE) == 0) return 0;
@@ -2280,6 +2295,19 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
                                const alg_widget_event_info* info, void* /*user*/) {
     auto* state = static_cast<EditBoxState*>(alg_widget_user_data(self));
     if (state == nullptr) return 0;
+
+    if (info != nullptr && event != ALG_WE_INIT && event != ALG_WE_DESTROY &&
+        state->magic == kEditMagic) {
+        if (style_flag(self, ALGUI_STYLE_MULTILINE) != 0) {
+            if (event == ALG_WE_PAN_BEGIN || event == ALG_WE_PAN_UPDATE || event == ALG_WE_PAN_END) {
+                edit_layout(self, state, widget_text_view(self));
+            }
+            edit_bar_sync(self, state, edit_inner_rect(self));
+            state->motion.observe(self, state->vp, event, *info);
+        } else if (event == ALG_WE_PAN_BEGIN || event == ALG_WE_PAN_CANCEL || event == ALG_WE_PAN_END) {
+            state->motion.cancel();
+        }
+    }
 
     switch (event) {
         case ALG_WE_INIT:
@@ -2415,6 +2443,19 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
             info->rect->w = r.w;
             info->rect->h = r.h;
             return 1;
+        }
+
+        case ALG_WE_PAN_UPDATE: {
+            if (info == nullptr || style_flag(self, ALGUI_STYLE_MULTILINE) == 0) return 0;
+            edit_layout(self, state, widget_text_view(self));
+            edit_bar_sync(self, state, edit_inner_rect(self));
+            if (state->vp.max_y() <= 0.0f) return 0;
+            const float prev_y = state->vp.y;
+            const bool consumed = state->motion.update(self, state->vp, *info);
+            if (state->vp.y != prev_y) {
+                edit_pan_to_scroll(self, state);
+            }
+            return consumed ? 1 : 0;
         }
 
         case ALG_WE_WHEEL: {
@@ -2588,8 +2629,18 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
 
         case ALG_WE_TICK: {
             const float dt = std::max(0.0f, info->delta);
-            // 更新滚动条动画和箭头长按重复。
-            const bool bar_animating = state->vp.tick(dt);
+            // 更新触屏惯性滚动、滚动条动画和箭头长按重复。
+            bool pan_animating = false;
+            if (style_flag(self, ALGUI_STYLE_MULTILINE) != 0) {
+                edit_bar_sync(self, state, edit_inner_rect(self));
+                if (state->motion.tick(state->vp, dt)) {
+                    pan_animating = true;
+                    edit_pan_to_scroll(self, state);
+                    alg_widget_request_frame(self, 8.0f);
+                    alg_widget_invalidate(self);
+                }
+            }
+            const bool bar_animating = state->vp.tick(dt) || pan_animating;
             if (bar_animating) {
                 alg_widget_request_frame(self, 8.0f);
                 alg_widget_invalidate(self);
