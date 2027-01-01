@@ -232,16 +232,17 @@ void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* ca
         } else if (col == attr_vc) {
             ink = cond_attr ? theme.text_ink : literal_value_color(theme, text_sv, true);
         } else if (kind != Declaration::Attribute) {
-            if (col == 0) ink = variable_color(theme, kind, true);
-            if (col == 0 && (kind == Declaration::Constant || kind == Declaration::Resource)) {
-                ink = theme.decl_constant;
-            } else if (col == 0 && (kind == Declaration::Sub || assembly_row(kind) ||
-                                    kind == Declaration::DataType || kind == Declaration::DllCmd)) {
-                ink = theme.decl_function;
-            }
-            if (col == 1 && (kind == Declaration::Constant || kind == Declaration::Resource)) {
+            if (is_decl_name_column(kind, col)) {
+                ink = variable_color(theme, kind, true);
+                if (kind == Declaration::Constant || kind == Declaration::Resource) {
+                    ink = theme.decl_constant;
+                } else if (kind == Declaration::Sub || assembly_row(kind) ||
+                           kind == Declaration::DataType || kind == Declaration::DllCmd) {
+                    ink = theme.decl_function;
+                }
+            } else if (is_decl_value_column(kind, col)) {
                 ink = literal_value_color(theme, text_sv, false);
-            } else if (col == 1 && kind != Declaration::DataType && kind != Declaration::Resource) {
+            } else if (is_decl_type_column(kind, col)) {
                 ink = theme.decl_type;
             }
             if (col == rem_c) {
@@ -323,7 +324,7 @@ void paint_cell(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
         paint_live_input_overlay(self, editor, canvas, theme, row, kind, col, padding, theme.selection_color);
         return;
     }
-    if (is_flag_cell_kind(kind, col)) {
+    if (is_flag_cell(editor, row, col)) {
         if (bounds.w <= 2.0f) return;
         const auto draw_check = [&](float cx, float cw) {
             const float left = cx + std::floor((cw - 9) / 2);
@@ -368,7 +369,7 @@ void paint_declaration_frame(alg_widget self, CodeEditor& editor, alg_canvas* ca
     const auto& data = editor.declarations[static_cast<size_t>(row)];
     const auto& widths = editor.table_widths[static_cast<size_t>(data.table)];
     const Declaration eff_kind = decl_effective_kind(data.kind, data.host_kind);
-    const auto* labels = declaration_titles(eff_kind);
+    const auto* labels = declaration_titles(eff_kind, data.in_class);
     const bool is_attr_cont = (data.kind == Declaration::Attribute && data.host_kind != Declaration::None);
     const bool row_sel = is_row_selected(editor, row);
     const bool head_sel = is_decl_heading_selected(editor, row);

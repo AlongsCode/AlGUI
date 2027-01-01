@@ -680,7 +680,7 @@ int32_t ALG_CALL alg_widget_set_prop(alg_widget widget, const char* key_utf8,
         }
     }
 
-    // 4. 兜底写入命名样式属性（让未来扩展控件自定义属性零阻塞）
+    // 4. 回退写入命名样式属性（支持后续扩展控件的自定义属性）
     if (val.empty()) {
         alg_widget_reset_style(widget, key.c_str());
     } else {
@@ -779,7 +779,7 @@ int32_t ALG_CALL alg_widget_get_prop(alg_widget widget, const char* key_utf8,
     if (key == "wrap" || key == "自动换行") return finalize(w->style().wrap ? "1" : "0");
     if (key == "checked" || key == "选中") return finalize(w->checked() ? "1" : "0");
 
-    // 4. 兜底从样式表读取自定义键
+    // 4. 回退从样式表读取自定义键
     if (const char* s = alg_widget_style_string(widget, key.c_str(), nullptr, ALG_STATE_NORMAL)) {
         return finalize(s);
     }

@@ -195,6 +195,7 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
     };
     bool in_body = false;
     bool in_subprogram = false;
+    bool in_class_module = false;
     bool version_two = false;
     int attr_host_row = -1;
     int attr_host_sline = -1;
@@ -218,28 +219,37 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
             std::vector<Cell> cells;
             if (kind == Declaration::Sub && !line.legacy_sub) {
                 // 5 字段 .子程序（子程序名, 返回值类型, 公开, 易包, 备注）-> 统一映射为 6 列（..., 属性名, 属性值, 备注）
-                cells.push_back({line.fields.size() > 0 ? line.fields[0] : "", 1, {}, editable, {}});
-                cells.push_back({line.fields.size() > 1 ? line.fields[1] : "", 1, {}, editable, {}});
-                cells.push_back({line.fields.size() > 2 ? line.fields[2] : "", 1, {}, editable, {}});
-                if (line.fields.size() > 3 && !line.fields[3].empty()) {
+                const auto sub = sub_header_fields(line);
+                cells.push_back({std::string(sub.name), 1, {}, editable, {}});
+                cells.push_back({std::string(sub.return_type), 1, {}, editable, {}});
+                cells.push_back({std::string(sub.public_flag), 1, {}, editable, {}});
+                if (!sub.legacy_package.empty()) {
                     line.legacy_sub_package = true;
                     line.inline_attr_orig_name = "易包";
-                    line.inline_attr_orig_val = line.fields[3];
+                    line.inline_attr_orig_val = std::string(sub.legacy_package);
                     cells.push_back({"易包", 1, {}, editable, {}});
-                    cells.push_back({line.fields[3], 1, {}, editable, {}});
+                    cells.push_back({std::string(sub.legacy_package), 1, {}, editable, {}});
                 } else {
                     cells.push_back({"", 1, {}, editable, {}});
                     cells.push_back({"", 1, {}, editable, {}});
                 }
-                cells.push_back({line.fields.size() > 4 ? line.fields[4] : "", 1, {}, editable, {}});
+                cells.push_back({std::string(sub.remark), 1, {}, editable, {}});
             } else {
                 for (const auto& field : line.fields) cells.push_back({field, 1, {}, editable, {}});
                 if (assembly_row(kind)) {
                     // Source v1 has no public flag. Base grid has four columns before inserting inline attr columns.
-                    if (line.legacy_assembly) cells.insert(cells.begin() + 2, {"", 1, {}, false, {}});
-                    if (kind == Declaration::Assembly) {
-                        cells[1].editable = cells[2].editable = false;
+                    if (line.legacy_assembly) {
+                        cells.insert(cells.begin() + col_index(AssemblyCol::Reserved2), {"", 1, {}, false, {}});
                     }
+                    if (kind == Declaration::Assembly) {
+                        cells[static_cast<size_t>(col_index(AssemblyCol::Reserved1))].editable = false;
+                        cells[static_cast<size_t>(col_index(AssemblyCol::Reserved2))].editable = false;
+                    }
+                }
+                if (kind == Declaration::AssemblyVar && in_class_module &&
+                    static_cast<size_t>(col_index(AssemblyVarCol::Public)) < cells.size()) {
+                    // 类模块成员变量为类私有语义，保留列不可勾选“公开”。
+                    cells[static_cast<size_t>(col_index(AssemblyVarCol::Public))].editable = false;
                 }
                 if (decl_supports_inline_attr(kind)) {
                     const int attr_col = decl_attr_name_cell(kind);
@@ -255,6 +265,7 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
             document.row_flags.push_back(0);
             DeclarationRow layout;
             layout.kind = kind;
+            layout.in_class = in_class_module;
             if (kind != Declaration::None) {
                 const auto previous = document.declarations.empty() ? DeclarationRow{} : document.declarations.back();
                 const Declaration prev_eff = decl_effective_kind(previous.kind, previous.host_kind);
@@ -319,6 +330,7 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
             static constexpr DeclSpec kSpecs[] = {
                 {".程序集变量", Declaration::AssemblyVar, 5, false, true,  true },
                 {".程序集",     Declaration::Assembly,    4, false, false, false},
+                {".类",         Declaration::Class,       4, false, false, false},
                 {".子程序",     Declaration::Sub,         4, false, false, false},
                 {".参数",       Declaration::Param,       4, true,  true,  false},
                 {".局部变量",   Declaration::Local,       5, true,  true,  true },
@@ -401,38 +413,42 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
             line.quote_aware = decl_quote_aware;
             std::string raw_arr_field;
             bool arr_needs_rewrite = false;
-            if (is_array_spec_column(decl_kind, 3) && line.fields.size() > 3 && !line.fields[3].empty()) {
-                const std::string normalized = normalize_array_spec_input(line.fields[3], true);
-                if (!normalized.empty()) {
-                    if (line.fields[3].find(',') != std::string::npos ||
-                        line.fields[3].find('"') != std::string::npos ||
-                        line.fields[3].find("“") != std::string::npos) {
-                        raw_arr_field = line.fields[3];
-                        arr_needs_rewrite = true;
+            const int arr_field_col = decl_array_spec_cell(decl_kind);
+            if (arr_field_col >= 0 && static_cast<size_t>(arr_field_col) < line.fields.size()) {
+                auto& arr_slot = line.fields[static_cast<size_t>(arr_field_col)];
+                if (!arr_slot.empty()) {
+                    const std::string normalized = normalize_array_spec_input(arr_slot, true);
+                    if (!normalized.empty()) {
+                        if (arr_slot.find(',') != std::string::npos ||
+                            arr_slot.find('"') != std::string::npos ||
+                            arr_slot.find("“") != std::string::npos) {
+                            raw_arr_field = arr_slot;
+                            arr_needs_rewrite = true;
+                        }
+                        arr_slot = normalized;
                     }
-                    line.fields[3] = normalized;
                 }
             }
             if (decl_kind == Declaration::Attribute) {
                 in_body = false;
                 if (pending_exit >= 0) blank_landing();
+                const auto attr = attribute_decl_fields(line);
                 if (attr_host_row >= 0 && !attr_host_inline_used) {
                     // 第 1 条 .属性 直接折叠进宿主声明行的“属性名 | 属性值”列，保持统一块表不拆行
                     const Declaration hk = document.declarations[static_cast<size_t>(attr_host_row)].kind;
                     const int nc = decl_attr_name_cell(hk);
                     const int vc = decl_attr_value_cell(hk);
-                    const std::string aval = line.fields.size() > 1 ? line.fields[1] : std::string{};
                     if (nc >= 0 && vc >= 0 &&
                         static_cast<size_t>(vc) < document.rows[static_cast<size_t>(attr_host_row)].size()) {
-                        document.rows[static_cast<size_t>(attr_host_row)][static_cast<size_t>(nc)].text = line.fields[0];
-                        document.rows[static_cast<size_t>(attr_host_row)][static_cast<size_t>(vc)].text = aval;
+                        document.rows[static_cast<size_t>(attr_host_row)][static_cast<size_t>(nc)].text = std::string(attr.name);
+                        document.rows[static_cast<size_t>(attr_host_row)][static_cast<size_t>(vc)].text = std::string(attr.value);
                     }
                     line.row = -1;
                     line.folded_inline_attr = true;
                     auto& hs = document.source_lines[static_cast<size_t>(attr_host_sline)];
                     hs.inline_attr_source_line = static_cast<int>(document.source_lines.size());
-                    hs.inline_attr_orig_name = line.fields[0];
-                    hs.inline_attr_orig_val = aval;
+                    hs.inline_attr_orig_name = std::string(attr.name);
+                    hs.inline_attr_orig_val = std::string(attr.value);
                     attr_host_inline_used = true;
                 } else if (attr_host_row >= 0 && attr_host_inline_used) {
                     // 第 2+ 条 .属性 作为同表续行（与宿主声明共享表 ID 和列宽，左/右列视觉合并）
@@ -441,11 +457,10 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
                     const size_t ncols = document.rows[static_cast<size_t>(attr_host_row)].size();
                     const int nc = decl_attr_name_cell(hk);
                     const int vc = decl_attr_value_cell(hk);
-                    const std::string aval = line.fields.size() > 1 ? line.fields[1] : std::string{};
                     std::vector<Cell> cells(ncols, Cell{"", 1, {}, false, {}});
                     if (nc >= 0 && vc >= 0 && static_cast<size_t>(vc) < ncols) {
-                        cells[static_cast<size_t>(nc)] = {line.fields[0], 1, {}, true, {}};
-                        cells[static_cast<size_t>(vc)] = {aval, 1, {}, true, {}};
+                        cells[static_cast<size_t>(nc)] = {std::string(attr.name), 1, {}, true, {}};
+                        cells[static_cast<size_t>(vc)] = {std::string(attr.value), 1, {}, true, {}};
                     }
                     line.row = row_count();
                     document.rows.push_back(std::move(cells));
@@ -456,9 +471,10 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
                     layout.host_kind = hk;
                     layout.table = hdecl.table;
                     layout.heading = false;
+                    layout.in_class = hdecl.in_class;
                     document.declarations.push_back(layout);
                 } else {
-                    // 无宿主孤立 .属性 兜底显示为 2 列
+                    // 无宿主孤立 .属性 默认按 2 列显示
                     line.row = row_count();
                     add_cells(0, true, Declaration::Attribute);
                 }
@@ -470,14 +486,24 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
                 line.row = row_count();
                 Declaration kind = decl_kind;
                 if (decl_kind == Declaration::Assembly) {
-                    const bool is_class = !line.fields[1].empty() || (version_two && line.fields[2] == "公开");
+                    // 向后兼容旧 .程序集 类名, 基类, 公开 写法；显式 .类 指令则始终解析为 Declaration::Class。
+                    const auto cls = class_header_fields(line);
+                    const bool is_class = !cls.base_class.empty() || (version_two && cls.is_public);
                     kind = is_class ? Declaration::Class : Declaration::Assembly;
                 }
-                add_cells(0, true, kind);
-                if (arr_needs_rewrite && line.fields.size() > 3) {
-                    line.fields[3] = std::move(raw_arr_field);
+                if (kind == Declaration::Class) {
+                    in_class_module = true;
+                } else if (kind == Declaration::Assembly || kind == Declaration::Global ||
+                           kind == Declaration::DataType || kind == Declaration::DllCmd ||
+                           kind == Declaration::Constant || kind == Declaration::Resource) {
+                    in_class_module = false;
                 }
-                if (decl_kind == Declaration::Assembly) document.declarations.back().starts_page = true;
+                add_cells(0, true, kind);
+                if (arr_needs_rewrite && arr_field_col >= 0 &&
+                    static_cast<size_t>(arr_field_col) < line.fields.size()) {
+                    line.fields[static_cast<size_t>(arr_field_col)] = std::move(raw_arr_field);
+                }
+                if (assembly_row(kind)) document.declarations.back().starts_page = true;
                 if (decl_supports_inline_attr(kind)) {
                     attr_host_row = line.row;
                     attr_host_sline = static_cast<int>(document.source_lines.size());
@@ -642,7 +668,7 @@ int32_t invalid_source_cell(const SourceDocument& editor, const std::vector<Sour
                 }
             } else if (is_array_spec_column(kind, col)) {
                 if (!is_valid_array_spec(value)) return error;
-            } else if ((kind == Declaration::Constant || kind == Declaration::Resource) && col == 1) {
+            } else if (is_decl_value_column(kind, col)) {
                 if (has_unquoted_comma(value)) return error;
             } else if (value.find(',') != value.npos) {
                 return error;
@@ -654,7 +680,7 @@ int32_t invalid_source_cell(const SourceDocument& editor, const std::vector<Sour
                 const SourceRole got = block ? source_role(*block, value) : SourceRole::Plain;
                 if (!block || (got != SourceRole::Start && got != SourceRole::Branch)) return error;
             } else {
-                const auto* block = source_marker(grammar, line.fields[0], role);
+                const auto* block = source_marker(grammar, source_line_field(line, 0), role);
                 if (!block || source_role(*block, value) != role) return error;
             }
         } else if (value.starts_with('.')) {
@@ -715,9 +741,8 @@ std::string serialize_source(const SourceDocument& editor, int row, int col, std
             const int vc = decl_attr_value_cell(eff_kind);
             const std::string_view cur_n = nc >= 0 ? cell_val(static_cast<size_t>(nc)) : std::string_view{};
             const std::string_view cur_v = vc >= 0 ? cell_val(static_cast<size_t>(vc)) : std::string_view{};
-            const std::string_view orig_n = line.fields.size() > 0 ? std::string_view(line.fields[0]) : std::string_view{};
-            const std::string_view orig_v = line.fields.size() > 1 ? std::string_view(line.fields[1]) : std::string_view{};
-            if (cur_n == orig_n && cur_v == orig_v) {
+            const auto orig_attr = attribute_decl_fields(line);
+            if (cur_n == orig_attr.name && cur_v == orig_attr.value) {
                 text += line.original;
             } else if (!trim_source(cur_n).empty()) {
                 const std::string_view original(line.original);
@@ -739,17 +764,19 @@ std::string serialize_source(const SourceDocument& editor, int row, int col, std
 
         const auto field_to_col = [&](size_t i) -> size_t {
             if (row_kind == Declaration::Sub && !line.legacy_sub) {
-                if (i == 4) return 5; // 备注位于第 5 列
+                if (i == kSubLegacyRemarkField) return static_cast<size_t>(col_index(SubCol::Remark));
                 return i;
             }
-            if (line.legacy_assembly && i == 2) return 5;
+            if (line.legacy_assembly && i == kLegacyAssemblyRemarkField) {
+                return static_cast<size_t>(col_index(AssemblyCol::Remark));
+            }
             if (has_inline_attr && attr_nc >= 0 && static_cast<int>(i) >= attr_nc) {
                 return i + 2; // 跳过内联 (属性名, 属性值) 两列落到备注列
             }
             return i;
         };
         const auto value = [&](size_t i) -> std::string_view {
-            if (row_kind == Declaration::Sub && !line.legacy_sub && i == 3) {
+            if (row_kind == Declaration::Sub && !line.legacy_sub && i == kSubLegacyPackageField) {
                 return keeps_legacy_sub_pkg ? cur_av : std::string_view{};
             }
             return cell_val(field_to_col(i));
@@ -760,9 +787,10 @@ std::string serialize_source(const SourceDocument& editor, int row, int col, std
             changed |= value(i) != line.fields[i];
             if (!value(i).empty()) count = std::max(count, i + 1);
         }
-        if (row_kind == Declaration::Sub && !line.legacy_sub && line.fields.size() >= 5 && !value(3).empty()) {
+        if (row_kind == Declaration::Sub && !line.legacy_sub &&
+            line.fields.size() > kSubLegacyRemarkField && !value(kSubLegacyPackageField).empty()) {
             // 5 字段旧易包非空时固定输出 5 段，避免重载时第 4 段被误判为备注。
-            count = 5;
+            count = kSubLegacyRemarkField + 1;
         }
         const std::string_view original(line.original);
         const size_t eol = std::min(original.find_first_of("\r\n"), original.size());
