@@ -454,6 +454,10 @@ inline int slot_at_doc_y(const CodeEditor& editor, float doc_y) {
         editor.slot_tops.begin(), editor.slot_tops.end(), doc_y) - editor.slot_tops.begin()) - 1;
 }
 
+inline bool code_style_flag(alg_widget widget, const char* name, bool fallback) {
+    return alg_widget_style_number(widget, name, fallback ? 1.0f : 0.0f, ALG_STYLE_ANY_STATE) != 0.0f;
+}
+
 // --- code_editor_theme.cpp ---
 ResolvedEditorTheme resolve_editor_theme(alg_widget self, const CodeEditor& editor);
 alg_color decl_header_fill(const ResolvedEditorTheme& theme, Declaration eff_kind);
@@ -490,7 +494,7 @@ void set_single_row_range(CodeEditor& editor, int anchor, int focus);
 void add_row_range(CodeEditor& editor, int a, int b);
 void remove_row_range(CodeEditor& editor, int a, int b);
 void reset_drag_state(CodeEditor& editor);
-const char* const* declaration_titles(Declaration kind);
+const char* const* declaration_titles(Declaration kind, bool in_class = false);
 int declaration_columns(Declaration kind);
 int decl_visual_slot_count(Declaration eff_kind);
 void decl_cell_visual_span(Declaration eff_kind, int col, int& slot_first, int& slot_end);
@@ -506,7 +510,8 @@ Flow* flow_at_head(CodeEditor& editor, int row);
 const Flow* flow_at_head(const CodeEditor& editor, int row);
 bool is_foldable_row(const CodeEditor& editor, int row, bool* out_folded = nullptr);
 bool row_inside_foldable(const CodeEditor& editor, int row);
-bool is_flag_cell_kind(Declaration kind, int col);
+bool is_flag_cell_kind(Declaration kind, int col, bool in_class = false);
+bool is_flag_cell(const CodeEditor& editor, int row, int col);
 int flag_sub_count(Declaration kind, int col);
 bool is_active_flag_cell(const CodeEditor& editor);
 int flag_sub_from_local_x(const CodeEditor& editor, int row, int col, float local_x);
@@ -718,6 +723,8 @@ bool backspace_source_cell(alg_widget self, CodeEditor& editor);
 bool delete_source_cell(alg_widget self, CodeEditor& editor);
 size_t source_line_end_index_of(const CodeEditor& editor, int row);
 int decl_block_end_row(const CodeEditor& editor, int row);
+int find_dll_header_end(const CodeEditor& editor, int row);
+std::string unique_decl_name(const CodeEditor& editor, const std::string& base);
 bool insert_declaration_after_row(alg_widget self, CodeEditor& editor, int after_row,
                                   Declaration kind, int target_col = 0);
 bool insert_declaration_before_row(alg_widget self, CodeEditor& editor, int before_row, Declaration kind);
@@ -787,7 +794,13 @@ bool copy_selection_action(alg_widget self, CodeEditor& editor, bool edit_mode);
 bool cut_selection_action(alg_widget self, CodeEditor& editor, bool edit_mode, bool fallback_first_row);
 bool delete_selection_action(alg_widget self, CodeEditor& editor, bool whole_row_only);
 
-// --- code_editor_ctl.cpp (inline input callbacks & UI dispatch) ---
+// --- code_editor_input.cpp / code_editor_ctl.cpp ---
+bool handle_editor_ctrl_text(alg_widget self, CodeEditor& editor, const char* text_utf8,
+                             int32_t shift, int32_t ctrl, int32_t alt, bool edit_mode);
+int32_t handle_code_editor_key_down(alg_widget self, CodeEditor& editor,
+                                    const alg_widget_event_info* info, const alg_rect& body);
+int32_t handle_code_editor_text_input(alg_widget self, CodeEditor& editor,
+                                      const alg_widget_event_info* info);
 bool handle_editor_shortcuts(alg_widget self, CodeEditor& editor, int32_t key, int32_t raw_key_code,
                              int32_t shift, int32_t ctrl, int32_t alt, bool edit_mode);
 void ALG_CALL input_changed(alg_widget input, void* user);

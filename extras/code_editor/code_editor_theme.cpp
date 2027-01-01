@@ -226,7 +226,7 @@ bool is_comment_start(std::string_view text, size_t pos, uint32_t cp) noexcept {
 }
 
 bool editing_subprogram_name(const CodeEditor& editor) {
-    return editor.source_mode && editor.row >= 0 && editor.column == 0 &&
+    return editor.source_mode && editor.row >= 0 && editor.column == col_index(SubCol::Name) &&
            editor.declarations[static_cast<size_t>(editor.row)].kind == Declaration::Sub;
 }
 

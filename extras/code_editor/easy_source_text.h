@@ -34,7 +34,7 @@ inline bool is_doc_header_directive(std::string_view line) {
 inline bool is_single_decl_directive(std::string_view line) {
     const auto t = trim_source(line);
     static constexpr std::string_view kDeclPrefixes[] = {
-        ".程序集变量", ".程序集", ".局部变量", ".全局变量", ".数据类型",
+        ".程序集变量", ".程序集", ".类", ".局部变量", ".全局变量", ".数据类型",
         ".子程序", ".参数", ".成员", ".DLL命令", ".DLL库",
         ".DLL入口", ".DLL参数", ".常量", ".图片资源", ".声音资源"
     };

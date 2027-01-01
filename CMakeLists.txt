@@ -105,12 +105,23 @@ set(ALGUI_CONTROL_SOURCES
   extras/workspace/mdi_ctl.cpp
 
   extras/code_editor/code_editor_ctl.cpp
+  extras/code_editor/code_editor_input.cpp
+  extras/code_editor/code_editor_api.cpp
+  extras/code_editor/code_editor_api_actions.cpp
   extras/code_editor/code_editor_theme.cpp
   extras/code_editor/code_editor_layout.cpp
+  extras/code_editor/code_editor_selection_hit.cpp
   extras/code_editor/code_editor_paint.cpp
+  extras/code_editor/code_editor_param_parse.cpp
   extras/code_editor/code_editor_param_table.cpp
+  extras/code_editor/code_editor_param_edit.cpp
+  extras/code_editor/code_editor_param_paint.cpp
   extras/code_editor/code_editor_edit.cpp
+  extras/code_editor/code_editor_decl_ops.cpp
+  extras/code_editor/code_editor_edit_actions.cpp
   extras/code_editor/code_editor_flow_ops.cpp
+  extras/code_editor/code_editor_flow_delete.cpp
+  extras/code_editor/code_editor_flow_transform.cpp
   extras/code_editor/code_editor_clipboard.cpp
   extras/code_editor/source_document.cpp
 
@@ -375,7 +386,11 @@ set_target_properties(algui_controls_obj PROPERTIES POSITION_INDEPENDENT_CODE ON
 include(cmake/abi_exports.cmake)
 set(algui_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 algui_generate_exports("${algui_generated}")
-add_library(algui_exports_obj OBJECT src/abi/exports.cpp)
+set(algui_entries_gen_cpp "${algui_generated}/algui_entries_gen.cpp")
+set_source_files_properties("${algui_entries_gen_cpp}" PROPERTIES GENERATED TRUE)
+add_library(algui_exports_obj OBJECT
+  src/abi/exports.cpp
+  "${algui_entries_gen_cpp}")
 # Keep generated inputs visible even to Ninja builds where localized MSVC
 # /showIncludes output does not match the prefix detected during configure.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
@@ -394,8 +409,9 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/extras/shared/scroll_motion.h")
 endif()
 set_property(SOURCE src/abi/exports.cpp APPEND PROPERTY OBJECT_DEPENDS
-  "${algui_generated}/algui_entries.inc"
-  "${algui_generated}/algui_host_api_init.inc")
+  "${algui_generated}/algui_host_api_init_gen.h")
+set_property(SOURCE "${algui_entries_gen_cpp}" APPEND PROPERTY OBJECT_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/abi/exports_common.h")
 set_property(SOURCE ${ALGUI_SOURCES} ${ALGUI_CONTROL_SOURCES} APPEND PROPERTY OBJECT_DEPENDS
   "${algui_generated}/algui_private_names.h")
 target_include_directories(algui_exports_obj PRIVATE include src "${algui_generated}")

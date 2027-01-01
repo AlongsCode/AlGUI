@@ -579,7 +579,8 @@ bool document_has_assembly_row(const CodeEditor& editor) {
 }
 
 bool is_assembly_header_line(std::string_view line) {
-    return starts_with_decl_kw(trim_source(line), ".程序集");
+    const auto trimmed = trim_source(line);
+    return starts_with_decl_kw(trimmed, ".程序集") || starts_with_decl_kw(trimmed, ".类");
 }
 
 // 同一代码页仅允许存在一个顶层 .程序集 / 类模块头。
@@ -702,7 +703,7 @@ bool paste_multiline_source(alg_widget self, CodeEditor& editor, std::string_vie
                                     false, false, anchor_idx, delta);
     }
 
-    // 1.5) 空文档兜底粘贴（例如 0 行声明页直接按 Ctrl+V）
+    // 1.5) 空文档默认粘贴（例如 0 行声明页直接按 Ctrl+V）
     const bool pasted_has_decl = !pasted_lines.empty() && is_single_decl_directive(pasted_lines[0]);
     if (editor.declarations.empty()) {
         std::string source = serialize_source(editor);
