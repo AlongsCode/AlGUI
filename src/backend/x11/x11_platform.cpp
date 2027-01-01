@@ -1025,7 +1025,7 @@ void X11Platform::dispatch(XEvent& ev) {
                     }
                 }
                 XLookupString(&ev.xkey, buffer, sizeof(buffer) - 1, &keysym, nullptr);
-                // 兜底：XKB 没起来时 XLookupString 可能给不出 keysym，那就退到"按 Shift 选层级"
+                // 回退处理：XKB 没起来时 XLookupString 可能给不出 keysym，那就退到"按 Shift 选层级"
                 if (keysym == NoSymbol) {
                     keysym = XLookupKeysym(&ev.xkey, (ev.xkey.state & ShiftMask) ? 1 : 0);
                 }

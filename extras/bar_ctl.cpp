@@ -32,7 +32,7 @@ constexpr alg_color kBarCheckedDark {59, 51, 96, 255};
 constexpr alg_color kBarText        {40, 44, 52, 255};
 constexpr alg_color kBarSep         {206, 212, 222, 255};
 
-/// 判断工具条当前是否处于深色表面（用于未显式设置 ALGUI_STYLE_BAR_CHECKED 时的兜底选色）。
+/// 判断工具条当前是否处于深色表面（用于未显式设置 ALGUI_STYLE_BAR_CHECKED 时的默认选色）。
 bool bar_is_dark_surface(alg_widget self) {
     const alg_color bg = alg_widget_style_color(self, ALGUI_STYLE_BAR_BG, kBarBg, ALG_STYLE_ANY_STATE);
     if (bg.a >= 128) {

@@ -58,6 +58,9 @@ set(ALGUI_CORE_SOURCES
   src/core/widget_class.cpp
   src/core/native_host.cpp
   src/core/window.cpp
+  src/core/window_paint.cpp
+  src/core/window_input.cpp
+  src/core/window_accel.cpp
   src/core/pointer.cpp
   src/core/engine.cpp
   src/widgets/label.cpp
@@ -81,13 +84,24 @@ set(ALGUI_CORE_SOURCES
 set(ALGUI_CONTROL_SOURCES
   extras/algui_extras.cpp
   extras/extras_reflect.cpp
+  extras/extras_reflect_adapters_basic.cpp
+  extras/extras_reflect_adapters_data.cpp
+  extras/extras_reflect_props.cpp
 
   extras/base/edit_box.cpp
+  extras/base/edit_box_layout.cpp
+  extras/base/edit_box_edit.cpp
+  extras/base/edit_box_paint.cpp
   extras/base/layout_ctl.cpp
   extras/base/scrollbar_ctl.cpp
   extras/base/splitter_ctl.cpp
 
   extras/workspace/dock_ctl.cpp
+  extras/workspace/dock_layout.cpp
+  extras/workspace/dock_paint.cpp
+  extras/workspace/dock_drag.cpp
+  extras/workspace/dock_flyout.cpp
+  extras/workspace/dock_persist.cpp
   extras/workspace/mdi_ctl.cpp
 
   extras/code_editor/code_editor_ctl.cpp
@@ -101,6 +115,8 @@ set(ALGUI_CONTROL_SOURCES
   extras/code_editor/source_document.cpp
 
   extras/rich_text/rich_text_ctl.cpp
+  extras/rich_text/rich_text_ctl_paint.cpp
+  extras/rich_text/rich_text_ctl_edit.cpp
   extras/rich_text/rich_text_engine.cpp
   extras/rich_text/rich_text_layout.cpp
   extras/rich_text/rich_rtf.cpp
@@ -113,7 +129,13 @@ set(ALGUI_CONTROL_SOURCES
   extras/color_ctl.cpp
   extras/combo_ctl.cpp
   extras/console_ctl.cpp
+  extras/console_ctl_model.cpp
+  extras/console_ctl_layout.cpp
+  extras/console_ctl_paint.cpp
   extras/file_dialog_ctl.cpp
+  extras/file_dialog_fs.cpp
+  extras/file_dialog_ui.cpp
+  extras/file_dialog_edit_file.cpp
   extras/find_replace_ctl.cpp
   extras/font_dialog_ctl.cpp
   extras/group_box.cpp
@@ -123,6 +145,9 @@ set(ALGUI_CONTROL_SOURCES
   extras/image_view_ctl.cpp
   extras/ip_address_ctl.cpp
   extras/list_view/list_view_ctl.cpp
+  extras/list_view/list_view_model.cpp
+  extras/list_view/list_view_events.cpp
+  extras/list_view/list_view_api.cpp
   extras/list_view/list_view_paint.cpp
   extras/list_view/list_view_edit.cpp
   extras/menu_ctl.cpp
@@ -132,12 +157,17 @@ set(ALGUI_CONTROL_SOURCES
   extras/popup_ctl.cpp
   extras/progress_bar.cpp
   extras/property_grid_ctl.cpp
+  extras/property_grid_edit.cpp
+  extras/property_grid_paint.cpp
+  extras/property_grid_popup.cpp
   extras/radio_ctl.cpp
   extras/segmented_ctl.cpp
   extras/slider_ctl.cpp
   extras/spinner_ctl.cpp
   extras/switch_ctl.cpp
   extras/tab_ctl.cpp
+  extras/tab_ctl_layout.cpp
+  extras/tab_ctl_paint.cpp
   extras/base/page_host_ctl.cpp
   extras/toast_ctl.cpp
   extras/tooltip_ctl.cpp
@@ -187,7 +217,11 @@ if(ALGUI_HOSTED)
     message(FATAL_ERROR "Hosted Skia requires Android, iOS or Linux")
   endif()
 elseif(WIN32)
-  set(ALGUI_BACKEND_SOURCES src/backend/win32/win32_platform.cpp
+  set(ALGUI_BACKEND_SOURCES
+    src/backend/win32/win32_platform.cpp
+    src/backend/win32/win32_platform_wndproc.cpp
+    src/backend/win32/win32_platform_input.cpp
+    src/backend/win32/win32_platform_host.cpp
     src/backend/win32/win32_transfer.cpp)
   set(algui_desktop_port src/backend/win32/win32_desktop.cpp)
   set(algui_skia_port src/backend/skia/skia_win32.cpp)
@@ -207,7 +241,12 @@ else()
   message(FATAL_ERROR "AlGUI supports Windows, Linux, Android and iOS")
 endif()
 if(ALGUI_BACKEND STREQUAL "skia")
-  set(algui_skia_sources src/backend/skia/skia_backend.cpp src/backend/skia/skia_gl.cpp ${algui_skia_port})
+  set(algui_skia_sources
+    src/backend/skia/skia_backend.cpp
+    src/backend/skia/skia_backend_canvas.cpp
+    src/backend/skia/skia_backend_text.cpp
+    src/backend/skia/skia_gl.cpp
+    ${algui_skia_port})
   list(APPEND ALGUI_BACKEND_SOURCES ${algui_skia_sources})
   if(ALGUI_SANITIZERS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The prebuilt Skia SDK has no RTTI.
@@ -222,7 +261,11 @@ if(ALGUI_BACKEND STREQUAL "skia")
     list(APPEND ALGUI_SKIA_LIBS "$<BUILD_INTERFACE:${archive}>" "$<INSTALL_INTERFACE:AlGUI::${component}>")
   endforeach()
 elseif(WIN32 AND ALGUI_BACKEND STREQUAL "d2d")
-  list(APPEND ALGUI_BACKEND_SOURCES src/backend/d2d/d2d_backend.cpp)
+  list(APPEND ALGUI_BACKEND_SOURCES
+    src/backend/d2d/d2d_backend.cpp
+    src/backend/d2d/d2d_backend_canvas.cpp
+    src/backend/d2d/d2d_backend_text.cpp
+    src/backend/d2d/d2d_backend_image.cpp)
 else()
   message(FATAL_ERROR "Choose skia, or d2d on Windows")
 endif()
@@ -337,8 +380,15 @@ add_library(algui_exports_obj OBJECT src/abi/exports.cpp)
 # /showIncludes output does not match the prefix detected during configure.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
   set_property(SOURCE
+    extras/base/edit_box.cpp
+    extras/base/edit_box_layout.cpp
+    extras/base/edit_box_edit.cpp
+    extras/base/edit_box_paint.cpp
     extras/base/layout_ctl.cpp
     extras/list_view/list_view_ctl.cpp
+    extras/list_view/list_view_model.cpp
+    extras/list_view/list_view_events.cpp
+    extras/list_view/list_view_api.cpp
     extras/list_view/list_view_paint.cpp
     extras/list_view/list_view_edit.cpp
     APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/extras/shared/scroll_motion.h")

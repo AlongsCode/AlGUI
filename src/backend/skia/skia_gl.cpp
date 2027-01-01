@@ -95,7 +95,7 @@ bool ensure_win32_gl_pixel_format(HDC hdc) {
     PIXELFORMATDESCRIPTOR actual{};
     if (::DescribePixelFormat(hdc, pf, sizeof(actual), &actual) == 0) return false;
     if ((actual.dwFlags & PFD_SUPPORT_OPENGL) == 0) return false;
-    // 拒绝微软 GDI 纯软件 OpenGL 1.1 兜底：既不满足 Ganesh 要求也比 Skia CPU 更慢
+    // 拒绝微软 GDI 纯软件 OpenGL 1.1 回退实现：既不满足 Ganesh 要求也比 Skia CPU 更慢
     if ((actual.dwFlags & PFD_GENERIC_FORMAT) != 0 &&
         (actual.dwFlags & PFD_GENERIC_ACCELERATED) == 0) {
         return false;

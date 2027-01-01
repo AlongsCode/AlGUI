@@ -418,7 +418,7 @@ int32_t algui_image_view_ctl_register_self(alg_engine engine) {
     cls.user_data_size = static_cast<uint32_t>(sizeof(ImageViewState));
     // 可交互（点箭头/圆点）+ 可聚焦（←→ 翻页）
     cls.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
-    cls.cursor = ALG_CURSOR_ARROW;   // 兜底；箭头/圆点上由 CURSOR_QUERY 回 HAND
+    cls.cursor = ALG_CURSOR_ARROW;   // 默认箭头；箭头/圆点上由 CURSOR_QUERY 回 HAND
     cls.proc = &iv_proc;
     cls.user = nullptr;
     return alg_widget_class_register(engine, &cls) ? 1 : 0;

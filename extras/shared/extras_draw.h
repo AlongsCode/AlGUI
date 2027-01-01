@@ -130,7 +130,7 @@ inline void draw_fluent_pin(alg_canvas* canvas, float cx, float cy, bool pinned,
         const alg_point b = xf(x1, y1);
         draw_fluent_segment(canvas, a.x, a.y, b.x, b.y, w, color);
     };
-    // 顶部横帽 + 两侧空心针筒壁 + 底座横翼 + 底部针尖
+    // 顶部横帽 + 两侧空心针筒壁 + 下沿横翼 + 底部针尖
     seg(-3.2f, -4.6f, 3.2f, -4.6f, 1.2f);
     seg(-2.3f, -4.6f, -2.3f, 0.8f, 1.15f);
     seg(2.3f, -4.6f, 2.3f, 0.8f, 1.15f);

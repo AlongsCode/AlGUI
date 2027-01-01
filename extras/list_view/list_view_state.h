@@ -160,7 +160,7 @@ struct ListViewState {
     alg_widget               cell_tip        = 0;  ///< 绑定的 algui.cell_tip 溢出浮层
     int32_t                  tip_hover_row   = -1;
     int32_t                  tip_hover_col   = -1;
-    std::string              clipboard_fallback;   ///< 系统剪贴板不可用/短暂加锁时的兜底缓冲
+    std::string              clipboard_fallback;   ///< 系统剪贴板不可用/短暂加锁时的本地备用缓冲
     int32_t                  clipboard_synced = 1; ///< 1 = 系统剪贴板有效；0 = 上次写入被系统拒，回退本地缓冲
     // 右下角自动填充柄 + 表格级撤销/重做栈
     int32_t                  fill_handle      = 0; ///< 非 0 = 绘制选区右下角填充柄并允许拖拽自动填充
@@ -194,30 +194,39 @@ inline float lv_style_num(alg_widget widget, const char* name, float fallback) {
     return alg_widget_style_number(widget, name, fallback, ALG_STYLE_ANY_STATE);
 }
 
-// ---------------------------------------------------------------- 核心模型与布局声明（list_view_ctl.cpp）
-float   list_header_height(alg_widget self);
-void    list_column_geometry(const ListViewState& state, const alg_rect& body, float pad,
-                             std::vector<alg_rect>& out);
-bool    list_binding_current(alg_widget self, uint64_t binding);
-void    list_push_undo(ListViewState& state, UndoEntry&& entry);
-void    list_refresh_rows(ListViewState& s);
-void    list_cell_string(ListViewState& s, int32_t model_row, int32_t col, std::string& out);
-void    list_rebuild_visible(ListViewState& s);
-int32_t list_display_of_id(const ListViewState& s, int32_t id);
-int32_t list_display_of_model_row(const ListViewState& s, int32_t model_row);
-void    list_apply_sort(alg_widget self, ListViewState& s);
-float   list_entry_top(alg_widget self, const ListViewState& s, int32_t display);
-float   list_content_height(alg_widget self, const ListViewState& s);
-float   list_entry_height(alg_widget self, const ListViewState& s, int32_t display);
-int32_t list_display_at(alg_widget self, const ListViewState& state, const alg_rect& body,
-                        float x, float y);
-void    list_layout(alg_widget self, ListViewState& state, const alg_rect& body);
-void    list_clamp(alg_widget self, ListViewState& state, const alg_rect& body);
-void    list_ensure_groups(alg_widget self, ListViewState& state);
-void    list_refresh_visible(alg_widget self, ListViewState& state);
-void    list_sync_viewport(alg_widget self, ListViewState& state, const alg_rect& body);
-void    list_select_display(alg_widget self, ListViewState& state, int32_t display);
-int32_t list_scroll_to_row(alg_widget self, ListViewState& state, int32_t index);
+// ---------------------------------------------------------------- 核心模型、选择与布局声明（list_view_model.cpp）
+void           list_sel_resize(ListViewState& s);
+void           list_sel_set(ListViewState& s, int32_t id, bool on);
+void           list_sel_clear(ListViewState& s);
+void           list_sel_only(ListViewState& s, int32_t id);
+ListViewState* list_layout_state(alg_widget self);
+float          list_header_height(alg_widget self);
+void           list_column_geometry(const ListViewState& state, const alg_rect& body, float pad,
+                                    std::vector<alg_rect>& out);
+bool           list_binding_current(alg_widget self, uint64_t binding);
+void           list_push_undo(ListViewState& state, UndoEntry&& entry);
+void           list_refresh_rows(ListViewState& s);
+void           list_cell_string(ListViewState& s, int32_t model_row, int32_t col, std::string& out);
+void           list_rebuild_visible(ListViewState& s);
+int32_t        list_display_of_id(const ListViewState& s, int32_t id);
+int32_t        list_display_of_model_row(const ListViewState& s, int32_t model_row);
+void           list_apply_sort(alg_widget self, ListViewState& s);
+float          list_entry_top(alg_widget self, const ListViewState& s, int32_t display);
+float          list_content_height(alg_widget self, const ListViewState& s);
+float          list_entry_height(alg_widget self, const ListViewState& s, int32_t display);
+int32_t        list_display_at(alg_widget self, const ListViewState& state, const alg_rect& body,
+                               float x, float y);
+void           list_layout(alg_widget self, ListViewState& state, const alg_rect& body);
+void           list_clamp(alg_widget self, ListViewState& state, const alg_rect& body);
+void           list_ensure_groups(alg_widget self, ListViewState& state);
+void           list_refresh_visible(alg_widget self, ListViewState& state);
+void           list_sync_viewport(alg_widget self, ListViewState& state, const alg_rect& body);
+void           list_select_display(alg_widget self, ListViewState& state, int32_t display);
+int32_t        list_scroll_to_row(alg_widget self, ListViewState& state, int32_t index);
+
+// ---------------------------------------------------------------- 事件处理声明（list_view_events.cpp）
+int32_t list_view_proc(alg_widget self, int32_t event, const alg_widget_event_info* info,
+                       ListViewState* state);
 
 // ---------------------------------------------------------------- 绘制声明（list_view_paint.cpp）
 int32_t list_paint(alg_widget self, ListViewState* state, const alg_widget_event_info* info);

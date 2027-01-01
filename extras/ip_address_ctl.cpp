@@ -407,7 +407,7 @@ int32_t algui_ip_address_ctl_register_self(alg_engine engine) {
     cls.user_data_size = static_cast<uint32_t>(sizeof(IpAddressState));
     // 可交互（点哪格给哪格焦点）+ 可聚焦（←/→ 切格要靠它）
     cls.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
-    cls.cursor = ALG_CURSOR_ARROW;   // 箭头兜底；正文处由 CURSOR_QUERY 回文本光标
+    cls.cursor = ALG_CURSOR_ARROW;   // 默认箭头；正文处由 CURSOR_QUERY 回文本光标
     cls.proc = &ip_proc;
     cls.user = nullptr;
     return alg_widget_class_register(engine, &cls) ? 1 : 0;

@@ -62,12 +62,16 @@ static inline alg_engine alg_plugin_bind_host_min(const alg_plugin_host_ctx* ctx
     return ctx->engine;
 }
 
-#include <algui/algui_plugin_dispatch.h>
-
 #endif /* ALGUI_PLUGIN_STATIC */
 
 static inline alg_engine alg_plugin_bind_host(const alg_plugin_host_ctx* ctx) {
     return alg_plugin_bind_host_min(ctx, (uint32_t)sizeof(alg_host_api));
 }
+
+#if !defined(ALGUI_PLUGIN_STATIC)
+/* 动态插件分发宏依赖 algui_host_api.h 中的原始原型声明与上方定义的 alg_plugin_host_api_()，
+ * 因此必须在全部内联辅助函数定义之后再展开，避免宏改写本文件内的符号。 */
+#include <algui/algui_plugin_dispatch.h>
+#endif
 
 #endif /* ALGUI_ALGUI_PLUGIN_H */

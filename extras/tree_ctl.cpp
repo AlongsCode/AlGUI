@@ -1476,7 +1476,7 @@ int32_t ALG_CALL algui_tree_parent(alg_widget widget, int32_t id) {
         for (int32_t k = 0; k < kids; ++k) {
             if (tree_child_at(widget, *s, p, k) == id) return p;
         }
-        if (p >= tree_count(widget, *s)) break;          // 兜底：结构自洽时上面早就 break 了
+        if (p >= tree_count(widget, *s)) break;          // 越界保护：结构自洽时上面早就 break 了
     }
     return -1;
 }

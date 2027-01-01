@@ -80,7 +80,7 @@ ALG_API void ALG_CALL algui_draw_styled_line(alg_canvas* canvas, float x0, float
                                              float x1, float y1, float width,
                                              int32_t line_style, alg_color color);
 
-/* 绘制四边可独立配样式的复合矩形边框，自动计算双线/粗细线/三线拐角斜接与收口 */
+/* 绘制四边可独立配样式的复合矩形边框，自动计算双线/粗细线/三线拐角斜接与端头闭合 */
 ALG_API void ALG_CALL algui_draw_compound_border(alg_canvas* canvas, const alg_rect* rect,
                                                  const algui_border_side* top,
                                                  const algui_border_side* right,

@@ -516,7 +516,7 @@ int32_t algui_number_box_ctl_register_self(alg_engine engine) {
     cls.class_name_utf8 = ALGUI_CLASS_NUMBER_BOX;
     cls.user_data_size = static_cast<uint32_t>(sizeof(NumberBoxState));
     cls.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
-    cls.cursor = ALG_CURSOR_ARROW;      // 箭头兜底；箭头块上由 CURSOR_QUERY 回 ARROW
+    cls.cursor = ALG_CURSOR_ARROW;      // 默认箭头；箭头块上由 CURSOR_QUERY 回 ARROW
     cls.proc = &numbox_proc;
     cls.user = nullptr;
     return alg_widget_class_register(engine, &cls) ? 1 : 0;

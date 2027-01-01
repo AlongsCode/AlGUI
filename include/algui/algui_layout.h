@@ -32,11 +32,11 @@ extern "C" {
 #define ALGUI_STYLE_SPLITTER_HOVER_COLOR       "splitter-handle-hover-color"
 /* 色：按下时的手柄底色 */
 #define ALGUI_STYLE_SPLITTER_PRESSED_COLOR     "splitter-handle-pressed-color"
-/* 抓手样式。0 为隐藏，1 为点阵（默认），2 为双线。 */
+/* 手柄纹路样式。0 为隐藏，1 为点阵（默认），2 为双线。 */
 #define ALGUI_STYLE_SPLITTER_GRIP_STYLE        "splitter-grip-style"
-/* 色：抓手颜色 */
+/* 色：手柄纹路颜色 */
 #define ALGUI_STYLE_SPLITTER_GRIP_COLOR        "splitter-grip-color"
-/* 数：抓手点距（px），默认 3 */
+/* 数：手柄点距（px），默认 3 */
 #define ALGUI_STYLE_SPLITTER_GRIP_SIZE         "splitter-grip-size"
 /* 数：键盘（方向键）一次移动多少 px，默认 8 */
 #define ALGUI_STYLE_SPLITTER_STEP              "splitter-step"

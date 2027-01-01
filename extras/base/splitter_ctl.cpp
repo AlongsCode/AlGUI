@@ -236,7 +236,7 @@ int32_t ALG_CALL splitter_proc(alg_widget self, int32_t event, const alg_widget_
                                      : (state->hover == h)  ? hover_c
                                                             : idle;
                 alg_canvas_fill_rect(canvas, &strip, bg);
-                // 抓手圆点沿长轴排列。
+                // 手柄圆点沿长轴排列。
                 if (grip > 0 && handle_w >= 3.0f) {
                     const float cx = strip.x + strip.w * 0.5f;
                     const float cy = strip.y + strip.h * 0.5f;

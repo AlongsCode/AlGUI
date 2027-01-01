@@ -542,7 +542,7 @@ ALG_API void ALG_CALL alg_canvas_stroke_round_rect_gradient(
     const float* positions, const alg_color* colors, int32_t n_stops,
     float angle_deg, float glow_sigma);
 /* 旋转扫描渐变圆角矩形描边（流光华彩动态边框原语）：支持任意 N 色标、起始旋转角 angle_deg（顺时针）、
-   长宽比匀速补偿与可选高斯外辉光 glow_sigma。首尾色标相同即可无缝闭环，配合帧时钟递增 angle_deg 即可旋转。
+   长宽比匀速补偿与可选高斯外辉光 glow_sigma。首尾色标相同即可首尾无缝衔接，配合帧时钟递增 angle_deg 即可旋转。
    positions 可传 NULL（自动等距分布）；n_stops < 2 或 colors 为空时不画；width <= 0 按 1 处理。 */
 ALG_API void ALG_CALL alg_canvas_stroke_round_rect_sweep(
     alg_canvas* canvas, const alg_rect* rect, float radius, float width,
@@ -1024,7 +1024,7 @@ ALG_API alg_image ALG_CALL alg_image_load_svg(alg_engine engine, const char* pat
                                              int32_t width, int32_t height);
 ALG_API alg_image ALG_CALL alg_image_load_svg_memory(alg_engine engine, const void* data, size_t size,
                                                     int32_t width, int32_t height);
-/* 直接从顶行优先 32 位预乘 Alpha BGRA 原始像素创建图像（零解码开销，供跨进程离屏帧缓冲与程序化位图直出）。 */
+/* 直接从顶行优先 32 位预乘 Alpha BGRA 原始像素创建图像（无解码开销，供跨进程离屏帧缓冲与程序化位图直接输出）。 */
 ALG_API alg_image  ALG_CALL alg_image_create_bgra(alg_engine engine, int32_t width, int32_t height,
                                                   const void* bgra_pixels, int32_t stride);
 ALG_API void        ALG_CALL alg_image_destroy(alg_image image);
@@ -1250,6 +1250,8 @@ ALG_API alg_widget ALG_CALL alg_widget_from_user(void* user_token);
 } /* extern "C" */
 #endif
 
+/* 传输与桌面集成子头依赖上方定义的 alg_window / alg_point / ALG_API 等基础类型与宏，
+ * 放在核心声明结束后统一导出，以保持仅包含 <algui/algui.h> 的兼容用法。 */
 #include <algui/algui_transfer.h>
 #include <algui/algui_desktop.h>
 
