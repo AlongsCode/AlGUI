@@ -5,10 +5,15 @@
 namespace algui::code_editor {
 
 bool condition_matches(std::string_view text, std::string_view word);
+inline bool is_paired_branch_block(const SourceBlock& rule) noexcept {
+    return rule.kind == ALGUI_CODE_BLOCK_SWITCH && !rule.branch.empty() && rule.fallback.empty();
+}
+std::string default_paired_branch_statement(const SourceBlock& rule, std::string_view typed_branch = {});
 std::string build_flow_block_insertion(const SourceBlock& rule, std::string_view eol,
                                        std::string_view indent, std::string_view body_indent,
                                        bool is_do_while, std::string_view do_while_cond,
-                                       bool add_trailing_eof_indent);
+                                       bool add_trailing_eof_indent,
+                                       std::string_view paired_branch_stmt = {});
 bool insert_switch_case_before_fallback(alg_widget self, CodeEditor& editor,
                                         const Flow& enclosing, int row, size_t index,
                                         const std::string& branch_stmt,

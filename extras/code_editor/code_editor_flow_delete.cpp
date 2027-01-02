@@ -326,10 +326,12 @@ bool erase_range(const SourceDocument& doc, const std::vector<SourceBlock>& gram
                 // .判断开始 在删除区间内
                 if (b.close_idx > end_idx) {
                     size_t next_head = std::string::npos;
-                    for (size_t br : b.branch_idxs) {
-                        if (br > end_idx) {
-                            next_head = br;
-                            break;
+                    if (!is_paired_branch_block(*b.rule)) {
+                        for (size_t br : b.branch_idxs) {
+                            if (br > end_idx) {
+                                next_head = br;
+                                break;
+                            }
                         }
                     }
                     if (next_head != std::string::npos) {
@@ -338,7 +340,12 @@ bool erase_range(const SourceDocument& doc, const std::vector<SourceBlock>& gram
                         replace_line[next_head] = promote_switch_branch_to_start(lines[next_head], *b.rule);
                         for (size_t i = end_idx + 1; i < next_head; ++i) dedent_delta[i] += 1;
                     } else {
-                        // 若已无其他判断分支，移除 .默认 和 .判断结束，保留语句体。
+                        // 若已无其他判断分支（或如 .尝试/.出错 属于成对双段块），移除分支/默认与结束行，保留语句体。
+                        if (is_paired_branch_block(*b.rule)) {
+                            for (size_t br : b.branch_idxs) {
+                                if (br > end_idx) erase_line[br] = true;
+                            }
+                        }
                         if (b.else_idx != std::string::npos && b.else_idx > end_idx) {
                             erase_line[b.else_idx] = true;
                         }

@@ -95,11 +95,33 @@ bool condition_matches(std::string_view text, std::string_view word) {
            text.substr(argument, std::string_view("（").size()) == "（";
 }
 
+std::string default_paired_branch_statement(const SourceBlock& rule, std::string_view typed_branch) {
+    const std::string_view trimmed = trim_source(typed_branch);
+    std::string raw;
+    if (!trimmed.empty()) {
+        const std::string_view rest = trimmed.starts_with(rule.branch)
+            ? trim_source(trimmed.substr(rule.branch.size()))
+            : std::string_view{};
+        if (rest.empty() && rule.start == "尝试") {
+            raw = rule.branch + " (错误)";
+        } else {
+            raw = std::string(trimmed);
+        }
+    } else if (rule.start == "尝试") {
+        raw = rule.branch + " (错误)";
+    } else {
+        raw = rule.branch;
+    }
+    const std::string fmt = format_easy_statement(raw);
+    return fmt.empty() ? raw : fmt;
+}
+
 // 构造新建流程块时追加在首行之后的块体、可选回退分支与闭合指令文本。
 std::string build_flow_block_insertion(const SourceBlock& rule, std::string_view eol,
                                        std::string_view indent, std::string_view body_indent,
                                        bool is_do_while, std::string_view do_while_cond,
-                                       bool add_trailing_eof_indent) {
+                                       bool add_trailing_eof_indent,
+                                       std::string_view paired_branch_stmt) {
     std::string insertion;
     insertion.append(eol);
     insertion.append(body_indent);
@@ -108,6 +130,13 @@ std::string build_flow_block_insertion(const SourceBlock& rule, std::string_view
         insertion.append(indent);
         insertion.push_back('.');
         insertion += rule.fallback;
+        insertion.append(eol);
+        insertion.append(body_indent);
+    } else if (is_paired_branch_block(rule)) {
+        insertion.append(eol);
+        insertion.append(indent);
+        insertion.push_back('.');
+        insertion += default_paired_branch_statement(rule, paired_branch_stmt);
         insertion.append(eol);
         insertion.append(body_indent);
     }
@@ -460,9 +489,14 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         }
     }
     const bool auto_close = code_style_flag(self, "code-auto-close-pairs", true);
-    const bool next_case = auto_close && enclosing && enclosing->kind == FlowKind::Switch &&
+    const bool paired_rule = (rule && is_paired_branch_block(*rule));
+    const bool paired_branch_insert = auto_close && paired_rule && typed == SourceRole::Branch &&
+        enclosing && enclosing->kind == FlowKind::Switch && enclosing->branches.empty() &&
+        find_source_block_at_row(editor, enclosing->first) == rule;
+    const bool switch_case_insert = auto_close && enclosing && enclosing->kind == FlowKind::Switch &&
         enclosing->otherwise == row &&
         find_source_block_at_row(editor, enclosing->first) == rule;
+    const bool next_case = switch_case_insert || paired_branch_insert;
     const bool make_block = auto_close &&
         rule && (typed == SourceRole::Start || (typed == SourceRole::Branch && !next_case));
     const std::string_view check_cell_text = mid_split ? std::string_view(left_part) : std::string_view(draft);
@@ -470,12 +504,22 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         return false;
 
     std::string spelling(word);
-    if (make_block && typed == SourceRole::Branch) spelling.replace(0, rule->branch.size(), rule->start);
+    std::string paired_branch_stmt;
     bool bare_block_added_parens = false;
-    if ((make_block || next_case) && spelling.find('(') == std::string::npos &&
-        spelling.find("（") == std::string::npos) {
-        spelling += " ()";
-        bare_block_added_parens = true;
+    if (make_block && paired_rule) {
+        if (typed == SourceRole::Branch) {
+            paired_branch_stmt = default_paired_branch_statement(*rule, word);
+        }
+        spelling = rule->start;
+    } else if (paired_branch_insert) {
+        spelling = default_paired_branch_statement(*rule, word);
+    } else {
+        if (make_block && typed == SourceRole::Branch) spelling.replace(0, rule->branch.size(), rule->start);
+        if ((make_block || next_case) && spelling.find('(') == std::string::npos &&
+            spelling.find("（") == std::string::npos) {
+            spelling += " ()";
+            bare_block_added_parens = true;
+        }
     }
     // 整行回车时自动按易语言规范格式化；行中折行拆分时保持左右两段原文无损拆分
     std::string committed_draft = make_block || next_case ? spelling : (mid_split ? left_part : draft);
@@ -483,7 +527,7 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         const std::string fmt = format_easy_statement(committed_draft);
         if (!fmt.empty()) committed_draft = fmt;
     }
-    if (next_case) {
+    if (switch_case_insert) {
         if (insert_switch_case_before_fallback(self, editor, *enclosing, row, index,
                                                committed_draft, true, bare_block_added_parens, true)) {
             return true;
@@ -550,10 +594,13 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
     for (size_t i = 0; i < index; ++i) offset = source.find('\n', offset) + 1;
     std::string indent = it->prefix;
     if (directive) indent.pop_back();
+    bool need_try_blank = false;
     if (next_case) {
         const auto opener = std::find_if(editor.source_lines.begin(), it,
             [&](const SourceLine& line) { return line.row == enclosing->first; });
         if (opener == it) return false;
+        const size_t opener_idx = static_cast<size_t>(opener - editor.source_lines.begin());
+        need_try_blank = paired_branch_insert && (opener_idx + 1u == index);
         source.replace(offset, indent.size(), opener->prefix);
         indent = opener->prefix.substr(0, opener->prefix.size() - 1);
     } else if (make_block) {
@@ -573,7 +620,8 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         body_indent = child_indent(editor.source_lines, index, indent);
     std::string insertion;
     if (make_block) {
-        insertion = build_flow_block_insertion(*rule, eol, indent, body_indent, false, {}, false);
+        insertion = build_flow_block_insertion(*rule, eol, indent, body_indent, false, {}, false,
+                                               paired_branch_stmt);
     } else {
         insertion = before ? indent + eol : (eol + body_indent + (mid_split ? tail_part : std::string{}));
         if (!before && lf == source.npos && body_indent.empty() && (!mid_split || tail_part.empty())) {
@@ -581,12 +629,16 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
         }
     }
     source.insert(insert_at, insertion);
+    if (need_try_blank) {
+        source.insert(offset, body_indent + eol);
+    }
 
     SourceDocument parsed;
     int32_t error_line = 0;
     if (!parse_code_source(source, parsed, error_line, editor.source_blocks)) return false;
-    const int target = bare_block_added_parens ? parsed.source_lines[index].row
-                                               : parsed.source_lines[index + 1].row;
+    const size_t effective_index = index + (need_try_blank ? 1u : 0u);
+    const int target = bare_block_added_parens ? parsed.source_lines[effective_index].row
+                                               : parsed.source_lines[effective_index + 1].row;
     if (target < 0) return false;
 
     // 保留已有语句的单元格装饰、行标记与折叠状态。
@@ -594,7 +646,10 @@ bool enter_source_statement(alg_widget self, CodeEditor& editor) {
     std::vector<int> moved(editor.rows.size(), -1);
     for (size_t i = 0; i < editor.source_lines.size(); ++i) {
         const int from = editor.source_lines[i].row;
-        const int to = parsed.source_lines[i + (i > index || (i == index && before) ? added : 0)].row;
+        const size_t shift = (i > index || (i == index && before))
+            ? added
+            : ((i == index && need_try_blank) ? 1u : 0u);
+        const int to = parsed.source_lines[i + shift].row;
         if (from < 0 || to < 0) continue;
         moved[from] = to;
         if (static_cast<size_t>(from) < editor.row_flags.size() &&

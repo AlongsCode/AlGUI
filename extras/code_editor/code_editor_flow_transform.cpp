@@ -101,6 +101,7 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
         }
         const auto& b = *owner_blk;
         const FlowKind new_kind = flow_kind_for_block(*new_rule);
+        const bool new_paired = is_paired_branch_block(*new_rule);
         const bool new_cond_on_end = (new_rule->start == "循环判断首");
         const bool old_cond_on_end = (b.rule && b.rule->start == "循环判断首");
 
@@ -111,7 +112,13 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
 
         std::string new_open_body;
         std::string new_close_body;
-        if (is_loop_end_on_head) {
+        std::string paired_branch_body;
+        if (new_paired) {
+            new_open_body = new_rule->start;
+            new_close_body = new_rule->end;
+            paired_branch_body = default_paired_branch_statement(
+                *new_rule, new_role == SourceRole::Branch ? word : std::string_view{});
+        } else if (is_loop_end_on_head) {
             new_open_body = new_rule->start + " ()";
             const std::string fargs = bare_kw_typed ? std::string("()") : std::string(rest_raw);
             new_close_body = new_rule->end + " " + fargs;
@@ -135,7 +142,7 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
 
         // 判断旧 .否则/.默认 分支体是否为空（空分支整体移除，非空分支保留全部用户语句）
         bool erase_else_arm_blanks = false;
-        if (b.else_idx != std::string::npos && new_rule->fallback.empty()) {
+        if (b.else_idx != std::string::npos && new_rule->fallback.empty() && !new_paired) {
             bool else_has_code = false;
             for (size_t k = b.else_idx + 1u; k < b.close_idx; ++k) {
                 if (!trim_source(lines[k]).empty()) {
@@ -149,6 +156,7 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
         // 记录待移除或改写的旧 .判断 分支头（仅在脱离 Switch 或切换不同 Switch 语法时触发）
         std::unordered_set<size_t> branch_set(b.branch_idxs.begin(), b.branch_idxs.end());
         const bool leaving_switch = (b.kind == FlowKind::Switch && (new_kind != FlowKind::Switch || new_rule != b.rule));
+        bool emitted_paired_branch = (new_paired && b.rule == new_rule && !b.branch_idxs.empty());
 
         for (size_t i = 0; i < nlines; ++i) {
             if (i == b.open_idx) {
@@ -158,6 +166,9 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
             if (b.else_idx != std::string::npos && i == b.else_idx) {
                 if (!new_rule->fallback.empty()) {
                     rebuilt.push_back(b.indent + "." + new_rule->fallback);
+                } else if (new_paired && !emitted_paired_branch) {
+                    rebuilt.push_back(b.indent + "." + paired_branch_body);
+                    emitted_paired_branch = true;
                 }
                 continue;
             }
@@ -169,7 +180,10 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
                 const std::string_view orig_t = trim_source(lines[i]);
                 const std::string_view no_dot = orig_t.starts_with('.') ? orig_t.substr(1) : orig_t;
                 const std::string binner = extract_flow_parens_inner(no_dot);
-                if (new_kind == FlowKind::Switch && !new_rule->branch.empty()) {
+                if (new_paired && !emitted_paired_branch) {
+                    rebuilt.push_back(b.indent + "." + paired_branch_body);
+                    emitted_paired_branch = true;
+                } else if (new_kind == FlowKind::Switch && !new_paired && !new_rule->branch.empty()) {
                     rebuilt.push_back(b.indent + "." + fmt_directive(new_rule->branch + " (" + binner + ")"));
                 } else if (!binner.empty()) {
                     // 空条件分支头直接移除，带条件分支头转为注释保留语义并保留分支体语句
@@ -181,6 +195,10 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
                 if (b.else_idx == std::string::npos && !new_rule->fallback.empty()) {
                     rebuilt.push_back(b.indent + "." + new_rule->fallback);
                     rebuilt.push_back(b.indent + "    ");
+                } else if (new_paired && !emitted_paired_branch) {
+                    rebuilt.push_back(b.indent + "." + paired_branch_body);
+                    rebuilt.push_back(b.indent + "    ");
+                    emitted_paired_branch = true;
                 }
                 rebuilt.push_back(new_close_line);
                 continue;
@@ -237,10 +255,17 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
         }
         const std::string inner_ind = b.indent + "    ";
         const bool new_is_loop = (new_rule->kind == ALGUI_CODE_BLOCK_LOOP);
+        const bool new_paired = is_paired_branch_block(*new_rule);
         const bool new_cond_on_end = (new_rule->start == "循环判断首");
         std::string new_open_body;
         std::string new_close_body;
-        if (new_cond_on_end) {
+        std::string paired_branch_body;
+        if (new_paired) {
+            new_open_body = new_rule->start;
+            new_close_body = new_rule->end;
+            paired_branch_body = default_paired_branch_statement(
+                *new_rule, new_role == SourceRole::Branch ? word : std::string_view{});
+        } else if (new_cond_on_end) {
             new_open_body = new_rule->start + " ()";
             new_close_body = new_rule->end + " (" + typed_inner + ")";
         } else {
@@ -266,6 +291,9 @@ bool convert_flow_block_from_edit(alg_widget self, CodeEditor& editor, int row,
                 if (!has_arm_line) rebuilt.push_back(inner_ind + "    ");
                 if (!new_rule->fallback.empty()) {
                     rebuilt.push_back(inner_ind + "." + new_rule->fallback);
+                    rebuilt.push_back(inner_ind + "    ");
+                } else if (new_paired) {
+                    rebuilt.push_back(inner_ind + "." + paired_branch_body);
                     rebuilt.push_back(inner_ind + "    ");
                 }
                 rebuilt.push_back(close_ln);
@@ -334,15 +362,28 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
             }
         }
     }
-    const bool next_case = enclosing && enclosing->kind == FlowKind::Switch &&
+    const bool paired_rule = is_paired_branch_block(*rule);
+    const bool paired_branch_insert = paired_rule && typed == SourceRole::Branch &&
+        enclosing && enclosing->kind == FlowKind::Switch && enclosing->branches.empty() &&
+        find_source_block_at_row(editor, enclosing->first) == rule;
+    const bool switch_case_insert = enclosing && enclosing->kind == FlowKind::Switch &&
         enclosing->otherwise == row &&
         find_source_block_at_row(editor, enclosing->first) == rule;
+    const bool next_case = switch_case_insert || paired_branch_insert;
     const bool make_block = (typed == SourceRole::Start) || (typed == SourceRole::Branch && !next_case);
 
     std::string spelling(word);
+    std::string paired_branch_stmt;
     const bool is_do_while = (make_block && rule->start == "循环判断首");
     std::string do_while_cond;
-    if (is_do_while) {
+    if (make_block && paired_rule) {
+        if (typed == SourceRole::Branch) {
+            paired_branch_stmt = default_paired_branch_statement(*rule, word);
+        }
+        spelling = rule->start;
+    } else if (paired_branch_insert) {
+        spelling = default_paired_branch_statement(*rule, word);
+    } else if (is_do_while) {
         do_while_cond = extract_flow_parens_inner(word);
         spelling = rule->start + " ()";
     } else {
@@ -356,7 +397,7 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
         if (!fmt.empty()) spelling = fmt;
     }
 
-    if (next_case) {
+    if (switch_case_insert) {
         return insert_switch_case_before_fallback(self, editor, *enclosing, row, index,
                                                   spelling, false, false, focus_widget);
     }
@@ -371,11 +412,14 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
 
     const auto& sl = editor.source_lines[index];
     std::string indent = sl.prefix;
+    bool need_try_blank = false;
     if (next_case) {
         const auto opener = std::find_if(editor.source_lines.begin(),
             editor.source_lines.begin() + static_cast<ptrdiff_t>(index),
             [&](const SourceLine& line) { return line.row == enclosing->first; });
         if (opener == editor.source_lines.begin() + static_cast<ptrdiff_t>(index)) return false;
+        const size_t opener_idx = static_cast<size_t>(opener - editor.source_lines.begin());
+        need_try_blank = paired_branch_insert && (opener_idx + 1u == index);
         source.replace(offset, indent.size(), opener->prefix);
         indent = opener->prefix.substr(0, opener->prefix.size() - 1u);
     } else if (make_block) {
@@ -399,9 +443,13 @@ bool expand_plain_row_to_flow_block(alg_widget self, CodeEditor& editor, int row
     }
     std::string insertion = make_block
         ? build_flow_block_insertion(*rule, eol, indent, body_indent,
-                                     is_do_while, do_while_cond, lf == std::string::npos)
+                                     is_do_while, do_while_cond, lf == std::string::npos,
+                                     paired_branch_stmt)
         : (eol + body_indent);
     source.insert(line_end, insertion);
+    if (need_try_blank) {
+        source.insert(offset, body_indent + eol);
+    }
 
     SourceDocument probe;
     int32_t perr = 0;

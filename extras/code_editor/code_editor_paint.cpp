@@ -902,7 +902,7 @@ void paint_squiggle(alg_canvas* canvas, float x1, float x2, float y, alg_color c
     bool peak = true;
     for (float x = std::floor(x1); x < x2; x += 2.0f) {
         const float w = std::min(2.0f, x2 - x);
-        const alg_rect seg{x, peak ? (y - 1.5f) : y, w, 1.5f};
+        const alg_rect seg{x, peak ? (y - 1.0f) : y, w, 1.2f};
         alg_canvas_fill_rect(canvas, &seg, color);
         peak = !peak;
     }
@@ -1064,8 +1064,11 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                 const float tw = cells[0].text.empty()
                     ? 24.0f
                     : std::max(20.0f, table_text_width(self, cells[0].text));
+                const float lead_drop = editor.source_mode
+                    ? std::min(2.0f, editor.statement_lead * 0.5f)
+                    : 0.0f;
                 paint_squiggle(canvas, tx, std::min(body.x + content.w - 4.0f, tx + tw),
-                               bounds.y + bounds.h - 2.0f, sq_col);
+                               bounds.y + bounds.h + lead_drop - 0.5f, sq_col);
             } else if (!stmt_band && !cells.empty()) {
                 int sq_c0 = 0;
                 int sq_c1 = cells.size() > 1 ? 1 : 0;
@@ -1080,7 +1083,7 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                 const auto c0 = cell_rect(editor, body, row, sq_c0);
                 const auto c1 = cell_rect(editor, body, row, sq_c1);
                 paint_squiggle(canvas, c0.x + 4.0f, c1.x + c1.w - 4.0f,
-                               bounds.y + bounds.h - 2.5f, sq_col);
+                               bounds.y + bounds.h - 2.0f, sq_col);
             }
         }
         if (editor.ctrl_link_active && editor.ctrl_link_row == row && editor.ctrl_link_rect.w > 2.0f) {
