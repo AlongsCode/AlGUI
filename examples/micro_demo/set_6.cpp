@@ -1434,7 +1434,7 @@ void register_set_6(std::vector<Card>& out) {
                                                   : th.surface);
                 alg_canvas_stroke_round_rect(cv, &r, 7.0f, active ? th.accent : th.card_border, active ? 1.4f : 1.0f);
 
-                // 6 点抓手
+                // 6 点拖柄
                 const alg_color gcol = active ? th.accent : with_alpha(th.subtext, 0.55f);
                 for (int32_t gy = 0; gy < 3; ++gy) {
                     for (int32_t gx = 0; gx < 2; ++gx) {

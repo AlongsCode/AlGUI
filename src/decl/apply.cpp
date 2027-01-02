@@ -267,7 +267,7 @@ Value current_value(alg_widget widget, const std::string& name, int32_t state) {
     const char* text = alg_widget_style_string(widget, key, "", state);
     const float number = alg_widget_style_number(widget, key, 0.0f, state);
     // 判断顺序：非空字符串 → 字符串；否则若"颜色不与全零相同"→ 颜色；否则数字。
-    // 这个推断不完美（黑色全零的合法颜色会被当成数字），所以下面还有 revision 兜底：
+    // 这个推断不完美（黑色全零的合法颜色会被当成数字），所以下面还有 revision 校验回退：
     // 类型判错时最坏结果是"多写一次"，不会写出错误的值。
     if (text != nullptr && text[0] != '\0') {
         out.kind = Value::Kind::String;

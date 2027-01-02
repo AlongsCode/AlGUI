@@ -775,7 +775,7 @@ void demo_list_view(SubWindowCtx& ctx, alg_engine /*eng*/, const alg_rect& s) {
         {"PRJ-03", "仓储盘点", "王芳", "48", "已完成"},
         {"PRJ-04", "质量追溯", "陈强", "160", "进行中"},
         {"PRJ-05", "设备检修", "刘洋", "210", "评审中"},
-        {"PRJ-06", "门禁升级", "赵敏", "88", "已完成"},
+        {"PRJ-06", "考勤升级", "赵敏", "88", "已完成"},
         {"PRJ-07", "生产排班", "周杰", "72", "进行中"},
         {"PRJ-08", "工位调整", "吴磊", "145", "评审中"},
         {"PRJ-09", "备件采购", "孙悦", "90", "已完成"},
@@ -1106,10 +1106,10 @@ void demo_group_segmented(SubWindowCtx& ctx, alg_engine /*eng*/, const alg_rect&
 }
 
 // ---------------------------------------------------------------------------
-// 18. 分隔条（横纵嵌套可拖拽 + 抓手样式）
+// 18. 分隔条（横纵嵌套可拖拽 + 拖柄样式）
 // ---------------------------------------------------------------------------
 void demo_splitter(SubWindowCtx& ctx, alg_engine /*eng*/, const alg_rect& s) {
-    make_label(ctx.root, s.x, s.y, s.w, 20, "嵌套分隔板（algui.splitter，拖拽手柄/双击折叠/支持锁定与抓手风格）",
+    make_label(ctx.root, s.x, s.y, s.w, 20, "嵌套分隔板（algui.splitter，拖拽手柄/双击折叠/支持锁定与拖柄风格）",
                12.0f, rgba(51, 65, 85), 600);
     const alg_rect sr{s.x, s.y + 30, s.w, s.h - 38};
     alg_widget hsp = algui_splitter_create(ctx.root, &sr);
@@ -1139,9 +1139,9 @@ void demo_splitter(SubWindowCtx& ctx, alg_engine /*eng*/, const alg_rect& s) {
     ctx.inspector.add_color("手柄默认色", ALGUI_STYLE_SPLITTER_HANDLE_COLOR, rgba(226, 230, 236));
     ctx.inspector.add_color("手柄悬停色", ALGUI_STYLE_SPLITTER_HOVER_COLOR, rgba(191, 219, 254));
     ctx.inspector.add_color("手柄按下色", ALGUI_STYLE_SPLITTER_PRESSED_COLOR, rgba(59, 130, 246));
-    ctx.inspector.add_color("抓手点颜色", ALGUI_STYLE_SPLITTER_GRIP_COLOR, rgba(100, 116, 139));
+    ctx.inspector.add_color("拖柄点颜色", ALGUI_STYLE_SPLITTER_GRIP_COLOR, rgba(100, 116, 139));
     ctx.inspector.add_number("手柄厚度", ALGUI_STYLE_SPLITTER_HANDLE_SIZE, 6.0f, 2.0f, 14.0f);
-    ctx.inspector.add_enum_style("抓手样式", ALGUI_STYLE_SPLITTER_GRIP_STYLE, "无抓手\n点阵抓手\n双线抓手",
+    ctx.inspector.add_enum_style("拖柄样式", ALGUI_STYLE_SPLITTER_GRIP_STYLE, "无拖柄\n点阵拖柄\n双线拖柄",
                                  {0.0f, 1.0f, 2.0f}, 1);
     ctx.inspector.add_custom_bool("锁定首条手柄", "锁定后不可拖拽", false,
         [](const std::vector<alg_widget>& ts, int32_t lk) {
@@ -1486,7 +1486,7 @@ void register_basic_demos(std::vector<DemoEntry>& out) {
     // Category 2: 导航与布局
     add(2,  8, rgba(37, 99, 235),  "选项卡",       "选项卡（VS 2026 风格）", "支持上/下/左/右四方位标签页与平滑切换动画", demo_tab);
     add(2,  9, rgba(124, 58, 237), "分组与分段",   "分组框与分段控件", "容器分组框与胶囊滑块动画分段切换器", demo_group_segmented);
-    add(2, 12, rgba(71, 85, 105),  "分隔条",       "分隔板（Splitter）", "多栏拖拽手柄、抓手样式与手柄锁定", demo_splitter);
+    add(2, 12, rgba(71, 85, 105),  "分隔条",       "分隔板（Splitter）", "多栏拖拽手柄、拖柄样式与手柄锁定", demo_splitter);
     add(2,  5, rgba(217, 119, 6),  "手风琴",       "手风琴侧栏（Accordion）", "承载任意子控件的展开收起手风琴容器", demo_accordion);
     add(2,  7, rgba(29, 78, 216),  "卷帘菜单",     "卷帘导航菜单（RollMenu）", "稳定 ID / 分组选中点击三分离 / 普通与 Outlook 双模式", demo_roll_menu);
     add(2,  9, rgba(8, 145, 178),  "滚动容器",     "滚动视口（ScrollView）", "共享 Viewport 滚动机制与自动淡隐/宽度调参", demo_scroll_view);

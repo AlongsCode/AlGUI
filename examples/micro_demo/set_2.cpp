@@ -867,7 +867,7 @@ void c44_paint(alg_canvas* cv, alg_widget owner, const Card& c,
 }
 
 // ============================================================================
-// 45. 分割条抓手 Split Handle
+// 45. 分割条手柄 Split Handle
 // ============================================================================
 void c45_init(Card& c) {
     c.input_width = [](float w) { return fmax2(1.f, fmin2(w - 16.f, 150.f)); };
@@ -1763,7 +1763,7 @@ void register_set_2(std::vector<Card>& out) {
               c43_init, c43_click, nullptr, nullptr, c43_paint);
     push_card(out, 44, "弹性侧栏项", "Elastic Sidebar", "点击切换侧栏激活项",
               c44_init, c44_click, nullptr, nullptr, c44_paint);
-    push_card(out, 45, "分割条抓手", "Split Handle", "点击或拖动调整分割比例",
+    push_card(out, 45, "分割条手柄", "Split Handle", "点击或拖动调整分割比例",
               c45_init, c45_click, c45_hover, nullptr, c45_paint);
     push_card(out, 46, "滚动进度环", "Scroll Ring", "点击推进阅读进度",
               c46_init, c46_click, nullptr, nullptr, c46_paint);
